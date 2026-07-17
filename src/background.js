@@ -49,9 +49,31 @@ async function forwardToCaller(msg) {
   }
 }
 
-function toOffscreen(type) {
-  chrome.runtime.sendMessage({ type }).catch(() => {});
+async function toOffscreen(type, attempt = 0) {
+  try {
+    await chrome.runtime.sendMessage({ type });
+  } catch {
+    // The offscreen document may still be booting; retry briefly.
+    if (attempt < 3) {
+      await new Promise((r) => setTimeout(r, 150));
+      return toOffscreen(type, attempt + 1);
+    }
+  }
 }
+
+// Content scripts are only auto-injected into pages loaded after install.
+// Inject into all existing tabs so dictation works immediately.
+chrome.runtime.onInstalled.addListener(async () => {
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+  for (const tab of tabs) {
+    chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        files: ['content.js'],
+      })
+      .catch(() => {}); // chrome:// pages, store pages, etc.
+  }
+});
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   (async () => {

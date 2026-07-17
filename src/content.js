@@ -30,8 +30,12 @@
       target = document.activeElement;
       state = 'listening';
       holdStartedAt = Date.now();
-      chrome.runtime.sendMessage({ type: 'kalam:start' }).catch(() => {});
       showOverlay('listening');
+      if (!send({ type: 'kalam:start' })) {
+        state = 'idle';
+        showOverlay('error', 'Kalam was updated — refresh this page to dictate here.');
+        setTimeout(hideOverlay, 4000);
+      }
     },
     true
   );
@@ -49,7 +53,7 @@
         return;
       }
       state = 'transcribing';
-      chrome.runtime.sendMessage({ type: 'kalam:stop' }).catch(() => {});
+      send({ type: 'kalam:stop' });
       showOverlay('transcribing');
     },
     true
@@ -61,8 +65,19 @@
 
   function cancel() {
     state = 'idle';
-    chrome.runtime.sendMessage({ type: 'kalam:cancel' }).catch(() => {});
+    send({ type: 'kalam:cancel' });
     hideOverlay();
+  }
+
+  // Returns false when the extension context is gone (extension was reloaded
+  // after this page loaded) — the page needs a refresh to reconnect.
+  function send(msg) {
+    try {
+      chrome.runtime.sendMessage(msg).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
