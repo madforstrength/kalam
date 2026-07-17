@@ -11,11 +11,17 @@
   let target = null;
   let holdStartedAt = 0;
 
+  console.debug('[Kalam] content script ready');
+
   // ---------------------------------------------------------------------------
-  // Hotkey: hold Ctrl+Space (TODO: make configurable via options)
+  // Hotkey: hold Ctrl+Space, or F9 as fallback for keyboard setups where the
+  // OS/IME intercepts Ctrl+Space. (TODO: make configurable via options)
   // ---------------------------------------------------------------------------
 
   function isHotkeyDown(e) {
+    if (e.code === 'F9' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      return true;
+    }
     return e.code === 'Space' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   }
 
@@ -45,7 +51,10 @@
     (e) => {
       if (state !== 'listening') return;
       const released =
-        e.code === 'Space' || e.code === 'ControlLeft' || e.code === 'ControlRight';
+        e.code === 'Space' ||
+        e.code === 'F9' ||
+        e.code === 'ControlLeft' ||
+        e.code === 'ControlRight';
       if (!released) return;
 
       if (Date.now() - holdStartedAt < MIN_HOLD_MS) {
@@ -84,7 +93,11 @@
   // Messages from the background router
   // ---------------------------------------------------------------------------
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg.type === 'kalam:ping') {
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'kalam:transcript') {
       if (msg.error) {
         showOverlay('error', errorText(msg.error));

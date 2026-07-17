@@ -20,6 +20,30 @@ $('language').addEventListener('change', () => {
   chrome.storage.local.set({ language: $('language').value });
 });
 
+// --- Is the content script alive on the current page? ---
+
+async function checkPageState() {
+  const el = $('page-state');
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!tab?.id || !/^https?:/.test(tab.url || '')) {
+    el.textContent =
+      'Kalam can’t run on this page (Chrome pages, Web Store, new tab). Try a regular website.';
+    el.className = 'page-state bad';
+    return;
+  }
+  try {
+    await chrome.tabs.sendMessage(tab.id, { type: 'kalam:ping' });
+    el.textContent = '✓ Active on this page — hold Ctrl+Space or F9 in a text field.';
+    el.className = 'page-state ok';
+  } catch {
+    el.textContent =
+      '✗ Not loaded on this page yet — refresh the page (F5), then try again.';
+    el.className = 'page-state bad';
+  }
+}
+checkPageState();
+
 // --- Microphone permission state ---
 
 async function refreshMicState() {

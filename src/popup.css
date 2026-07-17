@@ -40,6 +40,31 @@ kbd {
   font-family: inherit;
 }
 
+.page-state {
+  font-size: 12px;
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin: 10px 0;
+  background: #f2f2f7;
+  color: #3a3a3c;
+}
+
+.page-state.ok {
+  background: #e8f7ee;
+  color: #1d7a3d;
+}
+
+.page-state.bad {
+  background: #fff8e6;
+  color: #8a6d1a;
+}
+
+@media (prefers-color-scheme: dark) {
+  .page-state { background: #2c2c2e; color: #d1d1d6; }
+  .page-state.ok { background: #1d3a28; color: #6fdf95; }
+  .page-state.bad { background: #3a2f10; color: #e8c96a; }
+}
+
 .row {
   display: flex;
   align-items: center;
