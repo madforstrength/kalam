@@ -65,26 +65,22 @@ async function toOffscreen(msg, attempt = 0) {
 // and passed along with the start message.
 const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto' };
 
-// Auto mode learns from measured performance: if the turbo model ran far
-// slower than real time on this machine's GPU, fall back to base.
+// Auto mode learns from measured performance: once turbo measures far slower
+// than real time on this machine, Auto sticks with base (a sticky flag, not
+// a last-run check — otherwise the choice oscillates and the worker reloads
+// a different model on every dictation).
+function isTooSlow(perf) {
+  return perf.ms > Math.max(4000, 2500 * (perf.audioSec || 0));
+}
+
 async function getEffectiveConfig() {
-  const items = await chrome.storage.local.get({ ...SETTINGS_DEFAULTS, lastPerf: null });
+  const items = await chrome.storage.local.get({
+    ...SETTINGS_DEFAULTS,
+    autoPrefersBase: false,
+  });
   const config = { model: items.model, language: items.language };
-  const perf = items.lastPerf;
-  if (
-    config.model === 'auto' &&
-    perf &&
-    /turbo/.test(perf.model || '') &&
-    perf.ms > Math.max(4000, 2500 * (perf.audioSec || 0))
-  ) {
+  if (config.model === 'auto' && items.autoPrefersBase) {
     config.model = 'base';
-    chrome.runtime
-      .sendMessage({
-        type: 'kalam:status',
-        status: 'info',
-        text: 'Turbo was slow on this device — Auto now uses Whisper Base.',
-      })
-      .catch(() => {});
   }
   return config;
 }
@@ -145,16 +141,35 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         if (msg.error) {
           chrome.storage.session.set({ lastError: msg.error });
         } else if (msg.ms != null) {
+          const perf = {
+            ms: msg.ms,
+            audioSec: msg.audioSec,
+            device: msg.device,
+            model: msg.model,
+          };
           chrome.storage.local.set({
-            lastPerf: {
-              ms: msg.ms,
-              audioSec: msg.audioSec,
-              device: msg.device,
-              model: msg.model,
-            },
+            lastPerf: perf,
             // A successful recording proves mic permission is granted.
             micGranted: true,
           });
+          if (/turbo/.test(perf.model || '')) {
+            const { autoPrefersBase } = await chrome.storage.local.get({
+              autoPrefersBase: false,
+            });
+            if (isTooSlow(perf) && !autoPrefersBase) {
+              chrome.storage.local.set({ autoPrefersBase: true });
+              chrome.runtime
+                .sendMessage({
+                  type: 'kalam:status',
+                  status: 'info',
+                  text: 'Turbo is slow on this device — Auto will use Whisper Base from now on.',
+                })
+                .catch(() => {});
+            } else if (!isTooSlow(perf) && autoPrefersBase) {
+              // Turbo ran fine (e.g. new GPU/driver) — let Auto use it again.
+              chrome.storage.local.set({ autoPrefersBase: false });
+            }
+          }
           chrome.storage.session.remove('lastError');
         }
         await forwardToCaller(msg);
