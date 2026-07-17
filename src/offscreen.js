@@ -47,6 +47,7 @@ worker.onmessage = (e) => {
         ms: m.ms,
         audioSec: m.audioSec,
         device: m.device,
+        model: m.model,
       });
       break;
     case 'error':

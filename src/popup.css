@@ -1,3 +1,7 @@
+[hidden] {
+  display: none !important;
+}
+
 body {
   width: 320px;
   margin: 0;

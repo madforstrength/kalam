@@ -65,6 +65,30 @@ async function toOffscreen(msg, attempt = 0) {
 // and passed along with the start message.
 const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto' };
 
+// Auto mode learns from measured performance: if the turbo model ran far
+// slower than real time on this machine's GPU, fall back to base.
+async function getEffectiveConfig() {
+  const items = await chrome.storage.local.get({ ...SETTINGS_DEFAULTS, lastPerf: null });
+  const config = { model: items.model, language: items.language };
+  const perf = items.lastPerf;
+  if (
+    config.model === 'auto' &&
+    perf &&
+    /turbo/.test(perf.model || '') &&
+    perf.ms > Math.max(4000, 2500 * (perf.audioSec || 0))
+  ) {
+    config.model = 'base';
+    chrome.runtime
+      .sendMessage({
+        type: 'kalam:status',
+        status: 'info',
+        text: 'Turbo was slow on this device — Auto now uses Whisper Base.',
+      })
+      .catch(() => {});
+  }
+  return config;
+}
+
 // Content scripts are only auto-injected into pages loaded after install.
 // Inject into all existing tabs so dictation works immediately.
 chrome.runtime.onInstalled.addListener(async () => {
@@ -86,8 +110,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       case 'kalam:start': {
         await rememberCaller(sender);
         await ensureOffscreen();
-        const config = await chrome.storage.local.get(SETTINGS_DEFAULTS);
-        toOffscreen({ type: 'kalam:offscreen-start', config });
+        toOffscreen({ type: 'kalam:offscreen-start', config: await getEffectiveConfig() });
         break;
       }
       case 'kalam:stop':
@@ -99,8 +122,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       // From the popup: download/prepare the selected model now.
       case 'kalam:preload': {
         await ensureOffscreen();
-        const config = await chrome.storage.local.get(SETTINGS_DEFAULTS);
-        toOffscreen({ type: 'kalam:offscreen-preload', config });
+        toOffscreen({ type: 'kalam:offscreen-preload', config: await getEffectiveConfig() });
         break;
       }
 
@@ -124,7 +146,12 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
           chrome.storage.session.set({ lastError: msg.error });
         } else if (msg.ms != null) {
           chrome.storage.local.set({
-            lastPerf: { ms: msg.ms, audioSec: msg.audioSec, device: msg.device },
+            lastPerf: {
+              ms: msg.ms,
+              audioSec: msg.audioSec,
+              device: msg.device,
+              model: msg.model,
+            },
             // A successful recording proves mic permission is granted.
             micGranted: true,
           });

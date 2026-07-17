@@ -19,7 +19,8 @@ const BASE = 'onnx-community/whisper-base';
 
 let asr = null;
 let loading = null;
-let currentModelId = null;
+let currentKey = null; // config key ('auto' | 'turbo' | 'base') the pipeline was built for
+let currentModelId = null; // actual model id that loaded
 let currentDevice = null;
 
 // Serialize inferences (warm-up and real requests share one ORT session).
@@ -100,7 +101,7 @@ function makeProgressReporter() {
 }
 
 async function getPipeline(config) {
-  if (asr && currentModelId === keyFor(config)) return asr;
+  if (asr && currentKey === keyFor(config)) return asr;
   if (loading) return loading;
 
   loading = (async () => {
@@ -117,7 +118,8 @@ async function getPipeline(config) {
           progress_callback: makeProgressReporter(),
         });
         asr = p;
-        currentModelId = keyFor(config);
+        currentKey = keyFor(config);
+        currentModelId = a.id;
         currentDevice = a.device;
         self.postMessage({ type: 'ready', device: a.device, model: a.id });
         return p;
@@ -191,6 +193,7 @@ self.onmessage = async (e) => {
         ms: Math.round(performance.now() - t0),
         audioSec: Math.round(audioSec * 10) / 10,
         device: currentDevice,
+        model: currentModelId,
       });
     }
   } catch (err) {
