@@ -40,7 +40,13 @@ worker.onmessage = (e) => {
       send({ type: 'kalam:status', status: 'ready', device: m.device, model: m.model });
       break;
     case 'result':
-      send({ type: 'kalam:transcript', text: m.text });
+      send({
+        type: 'kalam:transcript',
+        text: m.text,
+        ms: m.ms,
+        audioSec: m.audioSec,
+        device: m.device,
+      });
       break;
     case 'error':
       send({ type: 'kalam:transcript', error: m.error });

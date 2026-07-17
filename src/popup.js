@@ -4,13 +4,19 @@ const $ = (id) => document.getElementById(id);
 
 const DEFAULTS = { model: 'auto', language: 'auto' };
 
-chrome.storage.local.get({ ...DEFAULTS, lastDevice: null, lastModel: null }, (items) => {
-  $('model').value = items.model;
-  $('language').value = items.language;
-  if (items.lastDevice) {
-    $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
+chrome.storage.local.get(
+  { ...DEFAULTS, lastDevice: null, lastModel: null, lastPerf: null },
+  (items) => {
+    $('model').value = items.model;
+    $('language').value = items.language;
+    if (items.lastDevice) {
+      $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
+    }
+    if (items.lastPerf) {
+      $('status').textContent += ` · last: ${items.lastPerf.audioSec}s audio → ${(items.lastPerf.ms / 1000).toFixed(1)}s (${items.lastPerf.device === 'webgpu' ? 'GPU' : 'CPU'})`;
+    }
   }
-});
+);
 
 $('model').addEventListener('change', () => {
   chrome.storage.local.set({ model: $('model').value });

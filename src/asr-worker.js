@@ -8,8 +8,11 @@ import { pipeline, env } from '@huggingface/transformers';
 env.allowLocalModels = false;
 // Serve the ONNX Runtime WASM binaries bundled with the extension instead of a CDN.
 env.backends.onnx.wasm.wasmPaths = new URL('./ort/', self.location.href).href;
-// Single-threaded WASM: extension pages are not cross-origin isolated.
-env.backends.onnx.wasm.numThreads = 1;
+// Multi-threaded WASM when the extension pages are cross-origin isolated
+// (COOP/COEP set in the manifest); single-threaded otherwise.
+env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
+  ? Math.min(4, self.navigator?.hardwareConcurrency || 1)
+  : 1;
 
 const TURBO = 'onnx-community/whisper-large-v3-turbo';
 const BASE = 'onnx-community/whisper-base';
@@ -17,6 +20,16 @@ const BASE = 'onnx-community/whisper-base';
 let asr = null;
 let loading = null;
 let currentModelId = null;
+let currentDevice = null;
+
+// Serialize inferences (warm-up and real requests share one ORT session).
+let inferenceQueue = Promise.resolve();
+function enqueue(fn) {
+  const run = inferenceQueue.then(fn, fn);
+  inferenceQueue = run.catch(() => {});
+  return run;
+}
+const warmed = new Set();
 
 async function detectHardware() {
   try {
@@ -105,6 +118,7 @@ async function getPipeline(config) {
         });
         asr = p;
         currentModelId = keyFor(config);
+        currentDevice = a.device;
         self.postMessage({ type: 'ready', device: a.device, model: a.id });
         return p;
       } catch (err) {
@@ -141,15 +155,34 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.type === 'preload') {
-      await getPipeline(m.config);
+      const p = await getPipeline(m.config);
+      // Warm up once per model while the user is still speaking: the first
+      // inference pays shader compilation / session warm-up costs.
+      const key = `${currentModelId}:${currentDevice}`;
+      if (!warmed.has(key)) {
+        warmed.add(key);
+        enqueue(() =>
+          p(new Float32Array(16000)).catch(() => {
+            warmed.delete(key);
+          })
+        );
+      }
     } else if (m.type === 'transcribe') {
       const p = await getPipeline(m.config);
       const options = { task: 'transcribe' };
       if (m.config.language && m.config.language !== 'auto') {
         options.language = m.config.language;
       }
-      const output = await p(m.audio, options);
-      self.postMessage({ type: 'result', text: (output.text || '').trim() });
+      const audioSec = m.audio.length / 16000;
+      const t0 = performance.now();
+      const output = await enqueue(() => p(m.audio, options));
+      self.postMessage({
+        type: 'result',
+        text: (output.text || '').trim(),
+        ms: Math.round(performance.now() - t0),
+        audioSec: Math.round(audioSec * 10) / 10,
+        device: currentDevice,
+      });
     }
   } catch (err) {
     self.postMessage({ type: 'error', error: String(err?.message || err) });

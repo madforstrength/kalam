@@ -115,6 +115,11 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         // content scripts only via tabs.sendMessage.
         if (msg.error) {
           chrome.storage.session.set({ lastError: msg.error });
+        } else if (msg.ms != null) {
+          chrome.storage.local.set({
+            lastPerf: { ms: msg.ms, audioSec: msg.audioSec, device: msg.device },
+          });
+          chrome.storage.session.remove('lastError');
         }
         await forwardToCaller(msg);
         break;
