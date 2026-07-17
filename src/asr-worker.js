@@ -161,6 +161,10 @@ self.onmessage = async (e) => {
       const key = `${currentModelId}:${currentDevice}`;
       if (!warmed.has(key)) {
         warmed.add(key);
+        self.postMessage({
+          type: 'info',
+          text: 'Optimizing model for this device (first run only)…',
+        });
         enqueue(() =>
           p(new Float32Array(16000)).catch(() => {
             warmed.delete(key);
@@ -174,8 +178,13 @@ self.onmessage = async (e) => {
         options.language = m.config.language;
       }
       const audioSec = m.audio.length / 16000;
-      const t0 = performance.now();
-      const output = await enqueue(() => p(m.audio, options));
+      // Measure pure inference time, excluding time spent queued behind the
+      // one-time warm-up run.
+      let t0 = 0;
+      const output = await enqueue(() => {
+        t0 = performance.now();
+        return p(m.audio, options);
+      });
       self.postMessage({
         type: 'result',
         text: (output.text || '').trim(),

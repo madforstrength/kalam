@@ -34,6 +34,7 @@ worker.onmessage = (e) => {
       });
       break;
     case 'fallback':
+    case 'info':
       send({ type: 'kalam:status', status: 'info', text: m.text });
       break;
     case 'ready':
@@ -66,6 +67,10 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'kalam:offscreen-start') start(msg.config);
   else if (msg.type === 'kalam:offscreen-stop') stop(false);
   else if (msg.type === 'kalam:offscreen-cancel') stop(true);
+  else if (msg.type === 'kalam:offscreen-preload') {
+    if (msg.config) config = msg.config;
+    worker.postMessage({ type: 'preload', config });
+  }
 });
 
 async function start(newConfig) {

@@ -96,6 +96,13 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       case 'kalam:cancel':
         toOffscreen({ type: 'kalam:offscreen-cancel' });
         break;
+      // From the popup: download/prepare the selected model now.
+      case 'kalam:preload': {
+        await ensureOffscreen();
+        const config = await chrome.storage.local.get(SETTINGS_DEFAULTS);
+        toOffscreen({ type: 'kalam:offscreen-preload', config });
+        break;
+      }
 
       // --- from offscreen document ---
       case 'kalam:status':
@@ -118,12 +125,15 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         } else if (msg.ms != null) {
           chrome.storage.local.set({
             lastPerf: { ms: msg.ms, audioSec: msg.audioSec, device: msg.device },
+            // A successful recording proves mic permission is granted.
+            micGranted: true,
           });
           chrome.storage.session.remove('lastError');
         }
         await forwardToCaller(msg);
         break;
       case 'kalam:mic-denied':
+        chrome.storage.local.set({ micGranted: false });
         await forwardToCaller({ type: 'kalam:transcript', error: 'mic-denied' });
         chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
         break;

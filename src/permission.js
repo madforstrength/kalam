@@ -7,6 +7,7 @@ document.getElementById('grant').addEventListener('click', async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     stream.getTracks().forEach((t) => t.stop());
+    chrome.storage.local.set({ micGranted: true });
 
     // "Allow this time" grants access now but doesn't persist — Kalam would
     // ask again every session. Detect that and steer the user to the

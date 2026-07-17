@@ -51,15 +51,20 @@ async function checkPageState() {
 checkPageState();
 
 // --- Microphone permission state ---
-// permissions.query can misreport in extension popups, so the reliable
-// signal is device labels: they are only exposed once permission is granted.
+// The authoritative signal is the micGranted flag: set by the permission
+// page on success and by any successful recording; cleared on mic-denied.
+// Device labels / permissions.query are fallbacks (both can misreport in
+// extension popups).
 
 async function refreshMicState() {
-  let granted = false;
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    granted = devices.some((d) => d.kind === 'audioinput' && d.label);
-  } catch {}
+  const { micGranted } = await chrome.storage.local.get({ micGranted: false });
+  let granted = micGranted;
+  if (!granted) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      granted = devices.some((d) => d.kind === 'audioinput' && d.label);
+    } catch {}
+  }
   if (!granted) {
     try {
       const status = await navigator.permissions.query({ name: 'microphone' });
@@ -94,6 +99,14 @@ $('mic-btn').addEventListener('click', () => {
   window.close();
 });
 
+// --- Download / prepare the selected model without dictating ---
+
+$('download-btn').addEventListener('click', () => {
+  $('download-btn').disabled = true;
+  $('status').textContent = 'Preparing model…';
+  chrome.runtime.sendMessage({ type: 'kalam:preload' }).catch(() => {});
+});
+
 // --- Download progress (broadcast by the offscreen document) ---
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -104,6 +117,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     $('status').textContent = msg.text;
   } else if (msg.status === 'ready') {
     $('progress-row').hidden = true;
+    $('download-btn').disabled = false;
     $('status').textContent = `Ready — ${msg.device === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
   }
 });
