@@ -24,7 +24,7 @@ document.getElementById('grant').addEventListener('click', async () => {
     } else {
       result.textContent =
         '⚠ You chose "Allow this time", which Chrome forgets after this session. ' +
-        'Click the button again and choose "Allow on every visit" so Kalam works permanently.';
+        'Click the button again and choose "Allow while visiting this site" so Kalam works permanently.';
       result.className = 'fail';
     }
   } catch (err) {
