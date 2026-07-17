@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
 
 const dist = 'dist';
 const watch = process.argv.includes('--watch');
@@ -37,14 +37,14 @@ function copyStatic() {
   }
 
   // ONNX Runtime WASM binaries, served locally (no CDN — privacy guarantee).
+  // Copy every runtime variant: the backend picks one at runtime (plain for
+  // WASM, asyncify/jspi/jsep for WebGPU depending on ORT version and flags).
   mkdirSync(`${dist}/ort`, { recursive: true });
-  for (const f of [
-    'ort-wasm-simd-threaded.wasm',
-    'ort-wasm-simd-threaded.mjs',
-    'ort-wasm-simd-threaded.jsep.wasm',
-    'ort-wasm-simd-threaded.jsep.mjs',
-  ]) {
-    cpSync(`node_modules/onnxruntime-web/dist/${f}`, `${dist}/ort/${f}`);
+  const ortDist = 'node_modules/onnxruntime-web/dist';
+  for (const f of readdirSync(ortDist)) {
+    if (f.startsWith('ort-wasm-simd-threaded') && /\.(wasm|mjs)$/.test(f)) {
+      cpSync(`${ortDist}/${f}`, `${dist}/ort/${f}`);
+    }
   }
 }
 
