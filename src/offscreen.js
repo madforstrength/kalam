@@ -9,13 +9,9 @@ let recorder = null;
 let chunks = [];
 let cancelled = false;
 
-const DEFAULTS = { model: 'auto', language: 'auto' };
-
-function getConfig() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(DEFAULTS, (items) => resolve(items));
-  });
-}
+// chrome.storage is unavailable in offscreen documents — the background
+// worker reads settings and sends them with each start message.
+let config = { model: 'auto', language: 'auto' };
 
 function send(msg) {
   chrome.runtime.sendMessage(msg).catch(() => {});
@@ -40,7 +36,6 @@ worker.onmessage = (e) => {
       break;
     case 'ready':
       send({ type: 'kalam:status', status: 'ready', device: m.device, model: m.model });
-      chrome.storage.local.set({ lastDevice: m.device, lastModel: m.model });
       break;
     case 'result':
       send({ type: 'kalam:transcript', text: m.text });
@@ -60,12 +55,13 @@ worker.onerror = (e) => {
 // ---------------------------------------------------------------------------
 
 chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.type === 'kalam:offscreen-start') start();
+  if (msg.type === 'kalam:offscreen-start') start(msg.config);
   else if (msg.type === 'kalam:offscreen-stop') stop(false);
   else if (msg.type === 'kalam:offscreen-cancel') stop(true);
 });
 
-async function start() {
+async function start(newConfig) {
+  if (newConfig) config = newConfig;
   if (recorder && recorder.state === 'recording') return;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -96,7 +92,7 @@ async function start() {
 
   // Warm up the model while the user is speaking. On first run this kicks off
   // the (one-time) download, and the progress overlay keeps the user informed.
-  worker.postMessage({ type: 'preload', config: await getConfig() });
+  worker.postMessage({ type: 'preload', config });
 }
 
 function stop(asCancel) {
@@ -134,7 +130,6 @@ async function onRecorderStop() {
       return;
     }
 
-    const config = await getConfig();
     worker.postMessage({ type: 'transcribe', audio, config }, [audio.buffer]);
   } catch (err) {
     send({ type: 'kalam:transcript', error: `Audio decode failed: ${err.message}` });

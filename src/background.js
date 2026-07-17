@@ -49,17 +49,21 @@ async function forwardToCaller(msg) {
   }
 }
 
-async function toOffscreen(type, attempt = 0) {
+async function toOffscreen(msg, attempt = 0) {
   try {
-    await chrome.runtime.sendMessage({ type });
+    await chrome.runtime.sendMessage(msg);
   } catch {
     // The offscreen document may still be booting; retry briefly.
     if (attempt < 3) {
       await new Promise((r) => setTimeout(r, 150));
-      return toOffscreen(type, attempt + 1);
+      return toOffscreen(msg, attempt + 1);
     }
   }
 }
+
+// Offscreen documents can't use chrome.storage, so settings are read here
+// and passed along with the start message.
+const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto' };
 
 // Content scripts are only auto-injected into pages loaded after install.
 // Inject into all existing tabs so dictation works immediately.
@@ -79,21 +83,28 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   (async () => {
     switch (msg.type) {
       // --- from content script ---
-      case 'kalam:start':
+      case 'kalam:start': {
         await rememberCaller(sender);
         await ensureOffscreen();
-        toOffscreen('kalam:offscreen-start');
+        const config = await chrome.storage.local.get(SETTINGS_DEFAULTS);
+        toOffscreen({ type: 'kalam:offscreen-start', config });
         break;
+      }
       case 'kalam:stop':
-        toOffscreen('kalam:offscreen-stop');
+        toOffscreen({ type: 'kalam:offscreen-stop' });
         break;
       case 'kalam:cancel':
-        toOffscreen('kalam:offscreen-cancel');
+        toOffscreen({ type: 'kalam:offscreen-cancel' });
         break;
 
       // --- from offscreen document ---
-      case 'kalam:transcript':
       case 'kalam:status':
+        if (msg.status === 'ready') {
+          chrome.storage.local.set({ lastDevice: msg.device, lastModel: msg.model });
+        }
+        await forwardToCaller(msg);
+        break;
+      case 'kalam:transcript':
         // Popup (if open) receives these directly via the runtime broadcast;
         // content scripts only via tabs.sendMessage.
         await forwardToCaller(msg);
