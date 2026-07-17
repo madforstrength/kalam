@@ -1,0 +1,230 @@
+// Kalam content script: hold-to-talk hotkey, status overlay, and transcript
+// insertion into the focused editable element.
+
+(() => {
+  if (window.__kalamLoaded) return;
+  window.__kalamLoaded = true;
+
+  const MIN_HOLD_MS = 250; // releases shorter than this are treated as accidental
+
+  let state = 'idle'; // idle | listening | transcribing
+  let target = null;
+  let holdStartedAt = 0;
+
+  // ---------------------------------------------------------------------------
+  // Hotkey: hold Ctrl+Space (TODO: make configurable via options)
+  // ---------------------------------------------------------------------------
+
+  function isHotkeyDown(e) {
+    return e.code === 'Space' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  }
+
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!isHotkeyDown(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat || state !== 'idle') return;
+
+      target = document.activeElement;
+      state = 'listening';
+      holdStartedAt = Date.now();
+      chrome.runtime.sendMessage({ type: 'kalam:start' }).catch(() => {});
+      showOverlay('listening');
+    },
+    true
+  );
+
+  window.addEventListener(
+    'keyup',
+    (e) => {
+      if (state !== 'listening') return;
+      const released =
+        e.code === 'Space' || e.code === 'ControlLeft' || e.code === 'ControlRight';
+      if (!released) return;
+
+      if (Date.now() - holdStartedAt < MIN_HOLD_MS) {
+        cancel();
+        return;
+      }
+      state = 'transcribing';
+      chrome.runtime.sendMessage({ type: 'kalam:stop' }).catch(() => {});
+      showOverlay('transcribing');
+    },
+    true
+  );
+
+  window.addEventListener('blur', () => {
+    if (state === 'listening') cancel();
+  });
+
+  function cancel() {
+    state = 'idle';
+    chrome.runtime.sendMessage({ type: 'kalam:cancel' }).catch(() => {});
+    hideOverlay();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messages from the background router
+  // ---------------------------------------------------------------------------
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'kalam:transcript') {
+      if (msg.error) {
+        showOverlay('error', errorText(msg.error));
+        setTimeout(hideOverlay, 4000);
+      } else if (msg.text) {
+        insert(msg.text);
+      } else {
+        showOverlay('error', 'Heard nothing — try again.');
+        setTimeout(hideOverlay, 2500);
+      }
+      state = 'idle';
+      target = null;
+    } else if (msg.type === 'kalam:status') {
+      if (msg.status === 'download') {
+        const pct = msg.progress != null ? `${Math.round(msg.progress)}%` : '…';
+        showOverlay('download', `Downloading speech model ${pct} (one time only)`);
+      }
+    }
+  });
+
+  function errorText(err) {
+    if (err === 'mic-denied') return 'Microphone access needed — see the tab that just opened.';
+    return `Transcription failed: ${err}`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Transcript insertion
+  // ---------------------------------------------------------------------------
+
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password']);
+
+  function insert(text) {
+    const el = target && target.isConnected ? target : document.activeElement;
+    const finalText = withSmartSpacing(el, text);
+
+    if (
+      el &&
+      (el.tagName === 'TEXTAREA' ||
+        (el.tagName === 'INPUT' && TEXT_INPUT_TYPES.has(el.type)))
+    ) {
+      insertIntoField(el, finalText);
+      hideOverlay();
+    } else if (el && el.isContentEditable) {
+      el.focus();
+      document.execCommand('insertText', false, finalText);
+      hideOverlay();
+    } else {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          showOverlay('done', 'Copied to clipboard — press Ctrl+V to paste.');
+          setTimeout(hideOverlay, 3500);
+        })
+        .catch(() => {
+          showOverlay('error', 'No text field focused.');
+          setTimeout(hideOverlay, 3000);
+        });
+    }
+  }
+
+  // Uses the native value setter so frameworks (React, Vue) see the change.
+  function insertIntoField(el, text) {
+    const proto =
+      el.tagName === 'TEXTAREA'
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+
+    let start = el.value.length;
+    let end = start;
+    try {
+      if (el.selectionStart != null) {
+        start = el.selectionStart;
+        end = el.selectionEnd;
+      }
+    } catch {
+      // Some input types (email) don't support selection — append instead.
+    }
+
+    setter.call(el, el.value.slice(0, start) + text + el.value.slice(end));
+    try {
+      el.setSelectionRange(start + text.length, start + text.length);
+    } catch {}
+    el.focus();
+    el.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
+    );
+  }
+
+  function withSmartSpacing(el, text) {
+    let before = '';
+    try {
+      if (el && el.selectionStart != null && typeof el.value === 'string') {
+        before = el.value.slice(0, el.selectionStart);
+      } else if (el && el.isContentEditable) {
+        const sel = el.ownerDocument.getSelection();
+        if (sel && sel.rangeCount && sel.anchorNode?.textContent) {
+          before = sel.anchorNode.textContent.slice(0, sel.anchorOffset);
+        }
+      }
+    } catch {}
+    if (before && !/\s$/.test(before) && !/^[.,!?;:)\]}]/.test(text)) {
+      return ' ' + text;
+    }
+    return text;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Overlay (shadow DOM so page styles can't interfere)
+  // ---------------------------------------------------------------------------
+
+  let host = null;
+  let pill = null;
+
+  function ensureOverlay() {
+    if (host && host.isConnected) return;
+    host = document.createElement('kalam-overlay');
+    host.style.cssText =
+      'all:initial; position:fixed; z-index:2147483647; bottom:24px; left:50%; transform:translateX(-50%);';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `
+      <style>
+        .pill {
+          display: flex; align-items: center; gap: 8px;
+          font: 13px/1.4 system-ui, sans-serif;
+          background: #1c1c1e; color: #fff;
+          padding: 8px 14px; border-radius: 999px;
+          box-shadow: 0 4px 16px rgba(0,0,0,.35);
+          white-space: nowrap;
+        }
+        .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+        .listening .dot { background: #ff453a; animation: pulse 1.2s ease-in-out infinite; }
+        .transcribing .dot, .download .dot { background: #0a84ff; animation: pulse 1.2s ease-in-out infinite; }
+        .error .dot { background: #ff9f0a; }
+        .done .dot { background: #30d158; }
+        @keyframes pulse { 50% { opacity: .3; } }
+      </style>
+      <div class="pill" id="pill"><span class="dot"></span><span id="label"></span></div>`;
+    pill = root.getElementById('pill');
+    (document.documentElement || document.body).appendChild(host);
+  }
+
+  const LABELS = {
+    listening: 'Listening… release to insert',
+    transcribing: 'Transcribing…',
+  };
+
+  function showOverlay(kind, message) {
+    ensureOverlay();
+    pill.className = `pill ${kind}`;
+    pill.querySelector('#label').textContent = message || LABELS[kind] || '';
+    host.style.display = '';
+  }
+
+  function hideOverlay() {
+    if (host) host.style.display = 'none';
+  }
+})();

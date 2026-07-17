@@ -1,0 +1,28 @@
+{
+  "name": "kalam",
+  "version": "0.1.0",
+  "description": "Kalam — private, on-device push-to-talk dictation for Chrome. Hold a key, speak, release. No cloud, no account, no audio ever leaves your computer.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "keywords": [
+    "dictation",
+    "speech-to-text",
+    "whisper",
+    "transformers.js",
+    "webgpu",
+    "chrome-extension",
+    "privacy",
+    "on-device"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.28.1"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.2.0"
+  }
+}

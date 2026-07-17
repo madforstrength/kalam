@@ -1,0 +1,161 @@
+// Kalam offscreen document: owns the microphone and the ASR worker.
+// Audio is captured, decoded, and transcribed entirely inside this document —
+// only the finished transcript ever crosses the extension messaging boundary.
+
+const worker = new Worker('asr-worker.js', { type: 'module' });
+
+let stream = null;
+let recorder = null;
+let chunks = [];
+let cancelled = false;
+
+const DEFAULTS = { model: 'auto', language: 'auto' };
+
+function getConfig() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(DEFAULTS, (items) => resolve(items));
+  });
+}
+
+function send(msg) {
+  chrome.runtime.sendMessage(msg).catch(() => {});
+}
+
+// ---------------------------------------------------------------------------
+// Worker -> extension
+// ---------------------------------------------------------------------------
+
+worker.onmessage = (e) => {
+  const m = e.data;
+  switch (m.type) {
+    case 'progress':
+      send({
+        type: 'kalam:status',
+        status: 'download',
+        file: m.file,
+        progress: m.progress,
+        loaded: m.loaded,
+        total: m.total,
+      });
+      break;
+    case 'ready':
+      send({ type: 'kalam:status', status: 'ready', device: m.device, model: m.model });
+      chrome.storage.local.set({ lastDevice: m.device, lastModel: m.model });
+      break;
+    case 'result':
+      send({ type: 'kalam:transcript', text: m.text });
+      break;
+    case 'error':
+      send({ type: 'kalam:transcript', error: m.error });
+      break;
+  }
+};
+
+worker.onerror = (e) => {
+  send({ type: 'kalam:transcript', error: e.message || 'Worker failed to load.' });
+};
+
+// ---------------------------------------------------------------------------
+// Extension -> offscreen
+// ---------------------------------------------------------------------------
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'kalam:offscreen-start') start();
+  else if (msg.type === 'kalam:offscreen-stop') stop(false);
+  else if (msg.type === 'kalam:offscreen-cancel') stop(true);
+});
+
+async function start() {
+  if (recorder && recorder.state === 'recording') return;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch (err) {
+    if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+      send({ type: 'kalam:mic-denied' });
+    } else {
+      send({ type: 'kalam:transcript', error: `Microphone error: ${err.message}` });
+    }
+    return;
+  }
+
+  cancelled = false;
+  chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+  recorder.onstop = onRecorderStop;
+  recorder.start();
+
+  // Warm up the model while the user is speaking. On first run this kicks off
+  // the (one-time) download, and the progress overlay keeps the user informed.
+  worker.postMessage({ type: 'preload', config: await getConfig() });
+}
+
+function stop(asCancel) {
+  cancelled = asCancel;
+  if (recorder && recorder.state === 'recording') {
+    recorder.stop();
+  } else if (stream) {
+    releaseMic();
+  }
+}
+
+function releaseMic() {
+  if (stream) {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+  }
+}
+
+async function onRecorderStop() {
+  // Release the mic immediately so Chrome's recording indicator disappears
+  // the moment the user lets go of the key.
+  releaseMic();
+  if (cancelled) {
+    cancelled = false;
+    return;
+  }
+
+  try {
+    const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+    chunks = [];
+    const audio = await decodeTo16kMono(blob);
+
+    if (audio.length < 16000 * 0.35) {
+      send({ type: 'kalam:transcript', text: '' });
+      return;
+    }
+
+    const config = await getConfig();
+    worker.postMessage({ type: 'transcribe', audio, config }, [audio.buffer]);
+  } catch (err) {
+    send({ type: 'kalam:transcript', error: `Audio decode failed: ${err.message}` });
+  }
+}
+
+async function decodeTo16kMono(blob) {
+  const arrayBuffer = await blob.arrayBuffer();
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    if (decoded.numberOfChannels === 1) {
+      return decoded.getChannelData(0).slice();
+    }
+    const out = new Float32Array(decoded.length);
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const data = decoded.getChannelData(ch);
+      for (let i = 0; i < data.length; i++) out[i] += data[i] / decoded.numberOfChannels;
+    }
+    return out;
+  } finally {
+    ctx.close();
+  }
+}
