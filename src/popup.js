@@ -45,19 +45,43 @@ async function checkPageState() {
 checkPageState();
 
 // --- Microphone permission state ---
+// permissions.query can misreport in extension popups, so the reliable
+// signal is device labels: they are only exposed once permission is granted.
 
 async function refreshMicState() {
+  let granted = false;
   try {
-    const status = await navigator.permissions.query({ name: 'microphone' });
-    $('mic-row').hidden = status.state === 'granted';
-    status.onchange = () => {
-      $('mic-row').hidden = status.state === 'granted';
-    };
-  } catch {
-    // permissions.query unsupported — leave the row hidden.
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    granted = devices.some((d) => d.kind === 'audioinput' && d.label);
+  } catch {}
+  if (!granted) {
+    try {
+      const status = await navigator.permissions.query({ name: 'microphone' });
+      granted = status.state === 'granted';
+    } catch {}
   }
+  $('mic-row').hidden = granted;
 }
 refreshMicState();
+
+// --- Restore in-flight download / last error when the popup opens ---
+
+chrome.storage.session.get(['download', 'lastError'], (items) => {
+  if (items.download && items.download.progress != null) {
+    showProgress(items.download.progress);
+  }
+  if (items.lastError) {
+    $('status').textContent = `Last dictation failed: ${items.lastError}`;
+  }
+});
+
+function showProgress(pct) {
+  $('progress-row').hidden = false;
+  $('progress-text').textContent = 'Loading speech model…';
+  $('progress-pct').textContent = `${Math.round(pct)}%`;
+  $('progress-fill').style.width = `${pct}%`;
+  $('status').textContent = 'Loading model (one time per model)';
+}
 
 $('mic-btn').addEventListener('click', () => {
   chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
@@ -68,14 +92,10 @@ $('mic-btn').addEventListener('click', () => {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type !== 'kalam:status') return;
-  if (msg.status === 'download') {
-    $('progress-row').hidden = false;
-    $('progress-text').textContent = `Downloading ${msg.file || 'model'}…`;
-    if (msg.progress != null) {
-      $('progress-pct').textContent = `${Math.round(msg.progress)}%`;
-      $('progress-fill').style.width = `${msg.progress}%`;
-    }
-    $('status').textContent = 'Downloading model (one time only)';
+  if (msg.status === 'download' && msg.progress != null) {
+    showProgress(msg.progress);
+  } else if (msg.status === 'info') {
+    $('status').textContent = msg.text;
   } else if (msg.status === 'ready') {
     $('progress-row').hidden = true;
     $('status').textContent = `Ready — ${msg.device === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;

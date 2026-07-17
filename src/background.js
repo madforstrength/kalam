@@ -101,12 +101,21 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       case 'kalam:status':
         if (msg.status === 'ready') {
           chrome.storage.local.set({ lastDevice: msg.device, lastModel: msg.model });
+          chrome.storage.session.remove(['download', 'lastError']);
+        } else if (msg.status === 'download') {
+          // Persist so the popup can show progress even if opened mid-download.
+          chrome.storage.session.set({
+            download: { progress: msg.progress, loaded: msg.loaded, total: msg.total },
+          });
         }
         await forwardToCaller(msg);
         break;
       case 'kalam:transcript':
         // Popup (if open) receives these directly via the runtime broadcast;
         // content scripts only via tabs.sendMessage.
+        if (msg.error) {
+          chrome.storage.session.set({ lastError: msg.error });
+        }
         await forwardToCaller(msg);
         break;
       case 'kalam:mic-denied':

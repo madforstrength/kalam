@@ -113,7 +113,9 @@
     } else if (msg.type === 'kalam:status') {
       if (msg.status === 'download') {
         const pct = msg.progress != null ? `${Math.round(msg.progress)}%` : '…';
-        showOverlay('download', `Downloading speech model ${pct} (one time only)`);
+        showOverlay('download', `Loading speech model ${pct} — first time can take a few minutes`);
+      } else if (msg.status === 'info') {
+        showOverlay('download', msg.text);
       }
     }
   });

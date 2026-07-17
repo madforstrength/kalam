@@ -28,11 +28,13 @@ worker.onmessage = (e) => {
       send({
         type: 'kalam:status',
         status: 'download',
-        file: m.file,
         progress: m.progress,
         loaded: m.loaded,
         total: m.total,
       });
+      break;
+    case 'fallback':
+      send({ type: 'kalam:status', status: 'info', text: m.text });
       break;
     case 'ready':
       send({ type: 'kalam:status', status: 'ready', device: m.device, model: m.model });

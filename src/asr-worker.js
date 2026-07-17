@@ -1,5 +1,7 @@
 // Kalam ASR worker: runs Whisper locally via Transformers.js.
-// WebGPU when available (whisper-large-v3-turbo), WASM fallback (whisper-base).
+// Tries the best (model, device) combination the hardware supports and falls
+// back automatically so a dictation always produces a transcript or a
+// visible error — never a silent hang.
 
 import { pipeline, env } from '@huggingface/transformers';
 
@@ -9,82 +11,130 @@ env.backends.onnx.wasm.wasmPaths = new URL('./ort/', self.location.href).href;
 // Single-threaded WASM: extension pages are not cross-origin isolated.
 env.backends.onnx.wasm.numThreads = 1;
 
-const MODELS = {
-  turbo: {
-    id: 'onnx-community/whisper-large-v3-turbo',
-    webgpuDtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' },
-    wasmDtype: 'q8',
-  },
-  base: {
-    id: 'onnx-community/whisper-base',
-    webgpuDtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' },
-    wasmDtype: 'q8',
-  },
-};
+const TURBO = 'onnx-community/whisper-large-v3-turbo';
+const BASE = 'onnx-community/whisper-base';
 
 let asr = null;
 let loading = null;
 let currentModelId = null;
 
-async function detectDevice() {
+async function detectHardware() {
   try {
-    if (self.navigator?.gpu && (await self.navigator.gpu.requestAdapter())) {
-      return 'webgpu';
+    const adapter = self.navigator?.gpu
+      ? await self.navigator.gpu.requestAdapter()
+      : null;
+    if (adapter) {
+      return { device: 'webgpu', f16: adapter.features.has('shader-f16') };
     }
   } catch {}
-  return 'wasm';
+  return { device: 'wasm', f16: false };
 }
 
-function pickModel(config, device) {
-  const key =
-    config.model && config.model !== 'auto'
-      ? config.model
-      : device === 'webgpu'
-        ? 'turbo'
-        : 'base';
-  return { key, spec: MODELS[key] ?? MODELS.base };
+// Ordered list of (model, device, dtype) attempts. The first that loads wins.
+function buildAttempts(config, hw) {
+  const turboGpu = {
+    id: TURBO,
+    device: 'webgpu',
+    dtype: { encoder_model: hw.f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' },
+  };
+  const baseGpu = { id: BASE, device: 'webgpu', dtype: 'fp32' };
+  const baseWasm = { id: BASE, device: 'wasm', dtype: 'q8' };
+  const turboWasm = { id: TURBO, device: 'wasm', dtype: 'q8' };
+
+  if (config.model === 'turbo') {
+    return hw.device === 'webgpu' ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
+  }
+  if (config.model === 'base') {
+    return hw.device === 'webgpu' ? [baseGpu, baseWasm] : [baseWasm];
+  }
+  // auto: turbo only on GPUs with f16 (without it the fp32 encoder is huge
+  // and slow); otherwise base, GPU first.
+  if (hw.device === 'webgpu') {
+    return hw.f16 ? [turboGpu, baseGpu, baseWasm] : [baseGpu, baseWasm];
+  }
+  return [baseWasm];
+}
+
+// Aggregate per-file progress into one overall percentage.
+function makeProgressReporter() {
+  const files = new Map();
+  let lastSent = -1;
+  return (p) => {
+    if (!p.file) return;
+    if (p.status === 'initiate') {
+      files.set(p.file, { loaded: 0, total: 0 });
+    } else if (p.status === 'progress') {
+      files.set(p.file, { loaded: p.loaded || 0, total: p.total || 0 });
+    } else if (p.status === 'done') {
+      const f = files.get(p.file);
+      if (f && f.total) f.loaded = f.total;
+    } else {
+      return;
+    }
+    let loaded = 0;
+    let total = 0;
+    for (const f of files.values()) {
+      loaded += f.loaded;
+      total += f.total;
+    }
+    if (!total) return;
+    const pct = Math.min(99, Math.round((loaded / total) * 100));
+    if (pct !== lastSent) {
+      lastSent = pct;
+      self.postMessage({ type: 'progress', progress: pct, loaded, total });
+    }
+  };
 }
 
 async function getPipeline(config) {
-  const device = await detectDevice();
-  const { spec } = pickModel(config, device);
-
-  if (asr && currentModelId === spec.id) return asr;
+  if (asr && currentModelId === keyFor(config)) return asr;
   if (loading) return loading;
 
-  const seen = new Set();
-  loading = pipeline('automatic-speech-recognition', spec.id, {
-    device,
-    dtype: device === 'webgpu' ? spec.webgpuDtype : spec.wasmDtype,
-    progress_callback: (p) => {
-      if (p.status === 'progress' && p.total) {
-        // Throttle: report each file at ~5% granularity.
-        const bucket = `${p.file}:${Math.floor(p.progress / 5)}`;
-        if (seen.has(bucket)) return;
-        seen.add(bucket);
-        self.postMessage({
-          type: 'progress',
-          file: p.file,
-          progress: p.progress,
-          loaded: p.loaded,
-          total: p.total,
-        });
-      }
-    },
-  })
-    .then((p) => {
-      asr = p;
-      currentModelId = spec.id;
-      loading = null;
-      self.postMessage({ type: 'ready', device, model: spec.id });
-      return p;
-    })
-    .catch((err) => {
-      loading = null;
-      throw err;
-    });
+  loading = (async () => {
+    const hw = await detectHardware();
+    const attempts = buildAttempts(config, hw);
+    let lastErr = null;
 
-  return loading;
+    for (let i = 0; i < attempts.length; i++) {
+      const a = attempts[i];
+      try {
+        const p = await pipeline('automatic-speech-recognition', a.id, {
+          device: a.device,
+          dtype: a.dtype,
+          progress_callback: makeProgressReporter(),
+        });
+        asr = p;
+        currentModelId = keyFor(config);
+        self.postMessage({ type: 'ready', device: a.device, model: a.id });
+        return p;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[Kalam] ${a.id} on ${a.device} failed:`, err);
+        if (i < attempts.length - 1) {
+          const next = attempts[i + 1];
+          self.postMessage({
+            type: 'fallback',
+            text: `Model failed on ${a.device === 'webgpu' ? 'GPU' : 'CPU'} — trying ${shortName(next.id)} on ${next.device === 'webgpu' ? 'GPU' : 'CPU'}…`,
+          });
+        }
+      }
+    }
+    throw lastErr || new Error('No usable model/device combination found.');
+  })();
+
+  try {
+    return await loading;
+  } finally {
+    loading = null;
+  }
+}
+
+function keyFor(config) {
+  return config.model || 'auto';
+}
+
+function shortName(id) {
+  return id.includes('turbo') ? 'Whisper Turbo' : 'Whisper Base';
 }
 
 self.onmessage = async (e) => {
