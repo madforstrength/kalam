@@ -71,7 +71,7 @@ the page.
 
 | Engine | Size | Languages | Notes |
 |---|---|---|---|
-| Parakeet CTC 0.6B | 0.6–1.2 GB | English | Fastest; CTC architecture cannot hallucinate (fp16 on GPU — quantized encoders silently break on WebGPU) |
+| Parakeet CTC 0.6B | 0.6–1.2 GB | English | **Temporarily disabled**: Transformers.js 4.2 loads it but decodes to empty text on all backends (verified in Node). Will return via a fixed release or the parakeet.js runtime |
 | Whisper Large v3 Turbo | ~600 MB | ~100 | Best language coverage |
 | Whisper Base | ~80 MB | ~100 | Light; CPU-friendly fallback |
 | Cohere Transcribe | ~1.2 GB | 14 (EU/APAC/MENA) | Top leaderboard accuracy; GPU only |

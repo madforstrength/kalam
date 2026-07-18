@@ -9,8 +9,9 @@ const MODEL_META = [
     key: 'parakeet',
     id: 'onnx-community/parakeet-ctc-0.6b-ONNX',
     name: 'Parakeet 0.6B',
-    desc: 'Fastest · English only',
+    desc: 'Disabled — decoding broken in Transformers.js 4.2 (empty output)',
     size: '0.6–1.2 GB',
+    unavailable: true,
   },
   {
     key: 'turbo',
@@ -256,8 +257,17 @@ async function renderModels() {
     chip.textContent = downloaded ? `On device · ${fmtBytes(info.bytes)}` : 'Not downloaded';
     const btn = document.createElement('button');
     btn.className = 'mr-btn';
-    btn.dataset.action = downloaded ? 'delete' : 'download';
-    btn.textContent = downloaded ? 'Delete' : 'Download';
+    if (m.unavailable && !downloaded) {
+      btn.disabled = true;
+      btn.textContent = 'Unavailable';
+    } else if (m.unavailable && downloaded) {
+      // Broken engine but cached files remain deletable to reclaim space.
+      btn.dataset.action = 'delete';
+      btn.textContent = 'Delete';
+    } else {
+      btn.dataset.action = downloaded ? 'delete' : 'download';
+      btn.textContent = downloaded ? 'Delete' : 'Download';
+    }
     side.append(chip, btn);
 
     row.append(main, side);
