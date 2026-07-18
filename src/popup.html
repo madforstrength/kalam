@@ -6,75 +6,87 @@
   </head>
   <body>
     <header>
-      <h1>Kalam</h1>
-      <span class="tag">100% on-device</span>
+      <div class="wordmark">
+        <h1>Kalam</h1>
+        <span class="arabic" dir="rtl" lang="ar">كلام</span>
+        <span class="badge">on-device</span>
+      </div>
+      <div class="wave" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
     </header>
 
+    <section class="card" id="state-card">
+      <div id="status">Ready</div>
+      <div id="progress-row" hidden>
+        <div class="progress-label">
+          <span id="progress-text">Loading speech model…</span>
+          <span id="progress-pct"></span>
+        </div>
+        <div class="bar"><div class="fill" id="progress-fill"></div></div>
+      </div>
+      <div id="page-state" class="page-state">Checking this page…</div>
+    </section>
+
     <p class="hint">
-      Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> (or <kbd>F9</kbd>) in any text field,
-      speak, release.
+      Hold <kbd>Ctrl</kbd><span class="plus">+</span><kbd>Space</kbd>
+      <span class="or">or</span> <kbd>F9</kbd> in a text field. Speak. Release.
     </p>
 
-    <div id="page-state" class="page-state">Checking this page…</div>
-
-    <div id="mic-row" class="row warn" hidden>
-      <span>Microphone access is required.</span>
-      <button id="mic-btn">Enable</button>
+    <div id="mic-row" class="mic-row" hidden>
+      <span>Kalam needs your microphone — once, for every site.</span>
+      <button id="mic-btn">Allow microphone</button>
     </div>
 
-    <div class="row">
+    <div class="field">
       <label for="model">Model</label>
-      <select id="model">
-        <option value="auto">Auto (best for this device)</option>
-        <option value="parakeet">Parakeet 0.6B — fastest, English only (0.6–1.2 GB)</option>
-        <option value="turbo">Whisper Large v3 Turbo — ~100 languages (~600 MB)</option>
-        <option value="base">Whisper Base — light, multilingual (~80 MB)</option>
-        <option value="cohere">Cohere Transcribe — top accuracy, 14 languages (~1.2 GB, GPU only)</option>
-        <optgroup label="Coming soon">
-          <option disabled>Parakeet TDT v3 — multilingual (25 European languages)</option>
-        </optgroup>
-      </select>
-      <button id="download-btn" title="Download and prepare this model now">Get</button>
-    </div>
-
-    <div class="row">
-      <label for="cleanup">
-        Polish with Gemma&nbsp;4
-        <span class="sub">punctuation &amp; spoken corrections — ~1.6 GB, GPU only, slower</span>
-      </label>
-      <input type="checkbox" id="cleanup" />
-    </div>
-
-    <div class="row">
-      <label for="language">Language</label>
-      <select id="language">
-        <option value="auto">Auto-detect</option>
-        <option value="en">English</option>
-        <option value="ar">العربية (Arabic)</option>
-        <option value="ur">اردو (Urdu)</option>
-        <option value="hi">हिन्दी (Hindi)</option>
-        <option value="es">Español</option>
-        <option value="fr">Français</option>
-        <option value="de">Deutsch</option>
-        <option value="pt">Português</option>
-        <option value="zh">中文</option>
-        <option value="ja">日本語</option>
-        <option value="tr">Türkçe</option>
-        <option value="ru">Русский</option>
-      </select>
-    </div>
-
-    <div id="progress-row" hidden>
-      <div class="progress-label">
-        <span id="progress-text">Downloading model…</span>
-        <span id="progress-pct"></span>
+      <div class="control">
+        <select id="model">
+          <option value="auto">Auto — best for this device</option>
+          <option value="parakeet">Parakeet 0.6B — fastest, English only (0.6–1.2 GB)</option>
+          <option value="turbo">Whisper Turbo — ~100 languages (~600 MB)</option>
+          <option value="base">Whisper Base — light, multilingual (~80 MB)</option>
+          <option value="cohere">Cohere Transcribe — top accuracy, 14 languages (~1.2 GB, GPU)</option>
+          <optgroup label="Coming soon">
+            <option disabled>Parakeet TDT v3 — 25 European languages</option>
+          </optgroup>
+        </select>
+        <button id="download-btn" title="Download and prepare this model now">Get</button>
       </div>
-      <div class="bar"><div class="fill" id="progress-fill"></div></div>
     </div>
+
+    <div class="field">
+      <label for="language">Language</label>
+      <div class="control">
+        <select id="language">
+          <option value="auto">Auto-detect</option>
+          <option value="en">English</option>
+          <option value="ar">العربية (Arabic)</option>
+          <option value="ur">اردو (Urdu)</option>
+          <option value="hi">हिन्दी (Hindi)</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+          <option value="pt">Português</option>
+          <option value="zh">中文</option>
+          <option value="ja">日本語</option>
+          <option value="tr">Türkçe</option>
+          <option value="ru">Русский</option>
+        </select>
+      </div>
+    </div>
+
+    <label class="switch-row" for="cleanup">
+      <span>
+        Polish with Gemma&nbsp;4
+        <small>Punctuation and spoken corrections · ~1.6 GB · GPU · slower</small>
+      </span>
+      <input type="checkbox" id="cleanup" />
+      <span class="switch" aria-hidden="true"></span>
+    </label>
 
     <footer>
-      <span id="status">Ready</span>
-      <span>No audio ever leaves your computer.</span>
+      Everything runs on this computer. No audio or text ever leaves it.
     </footer>
 
     <script src="popup.js"></script>
