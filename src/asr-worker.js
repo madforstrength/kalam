@@ -74,11 +74,9 @@ function buildAttempts(config, hw) {
   const turboWasm = { id: MODELS.turbo, device: 'wasm', dtype: 'q8' };
   const baseGpu = { id: MODELS.base, device: 'webgpu', dtype: 'fp32' };
   const baseWasm = { id: MODELS.base, device: 'wasm', dtype: 'q8' };
-  const parakeetGpu = {
-    id: MODELS.parakeet,
-    device: 'webgpu',
-    dtype: hw.f16 ? 'q4f16' : 'q4',
-  };
+  // CTC acoustic encoders break silently under 4-bit quantization on WebGPU
+  // (empty transcripts, no error) — GPU requires fp16; quantized is CPU-only.
+  const parakeetGpu = { id: MODELS.parakeet, device: 'webgpu', dtype: 'fp16' };
   const parakeetWasm = { id: MODELS.parakeet, device: 'wasm', dtype: 'q8' };
   const cohereGpu = { id: MODELS.cohere, device: 'webgpu', dtype: 'q4' };
 
@@ -87,7 +85,8 @@ function buildAttempts(config, hw) {
       return gpu ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
     case 'parakeet':
       // CTC decodes fast even on CPU, so its own WASM build is a fine fallback.
-      return gpu ? [parakeetGpu, parakeetWasm] : [parakeetWasm];
+      // fp16 GPU only on hardware with shader-f16.
+      return gpu && hw.f16 ? [parakeetGpu, parakeetWasm] : [parakeetWasm];
     case 'cohere':
       // 2B params — only viable on GPU; fall back to whisper rather than
       // an unusably slow CPU run.
