@@ -2,13 +2,14 @@
 
 const $ = (id) => document.getElementById(id);
 
-const DEFAULTS = { model: 'auto', language: 'auto' };
+const DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off' };
 
 chrome.storage.local.get(
   { ...DEFAULTS, lastDevice: null, lastModel: null, lastPerf: null },
   (items) => {
     $('model').value = items.model;
     $('language').value = items.language;
+    $('cleanup').checked = items.cleanup === 'on';
     if (items.lastDevice) {
       $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
     }
@@ -24,6 +25,10 @@ $('model').addEventListener('change', () => {
 
 $('language').addEventListener('change', () => {
   chrome.storage.local.set({ language: $('language').value });
+});
+
+$('cleanup').addEventListener('change', () => {
+  chrome.storage.local.set({ cleanup: $('cleanup').checked ? 'on' : 'off' });
 });
 
 // --- Is the content script alive on the current page? ---

@@ -1,7 +1,14 @@
-// Kalam ASR worker: runs Whisper locally via Transformers.js.
-// Tries the best (model, device) combination the hardware supports and falls
-// back automatically so a dictation always produces a transcript or a
-// visible error — never a silent hang.
+// Kalam ASR worker: local speech recognition via Transformers.js.
+//
+// Engines (all 100% on-device):
+//   - whisper turbo / base  — multilingual (~100 languages)
+//   - parakeet (CTC 0.6B)   — English only, fastest, hallucination-free
+//   - cohere transcribe     — 14 languages, top accuracy, heavy
+// Optional cleanup stage: Gemma 4 E2B polishes the transcript (punctuation,
+// casing, spoken self-corrections).
+//
+// Every load walks a fallback chain so a dictation always produces a
+// transcript or a visible error — never a silent hang.
 
 import { pipeline, env } from '@huggingface/transformers';
 
@@ -14,16 +21,28 @@ env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
   ? Math.min(4, self.navigator?.hardwareConcurrency || 1)
   : 1;
 
-const TURBO = 'onnx-community/whisper-large-v3-turbo';
-const BASE = 'onnx-community/whisper-base';
+const MODELS = {
+  turbo: 'onnx-community/whisper-large-v3-turbo',
+  base: 'onnx-community/whisper-base',
+  parakeet: 'onnx-community/parakeet-ctc-0.6b-ONNX',
+  cohere: 'onnx-community/cohere-transcribe-03-2026-ONNX',
+};
+const CLEANER_MODEL = 'onnx-community/gemma-4-E2B-it-ONNX';
+
+// Only Whisper-family pipelines accept language/task generation options.
+const ACCEPTS_LANGUAGE = new Set([MODELS.turbo, MODELS.base]);
 
 let asr = null;
 let loading = null;
-let currentKey = null; // config key ('auto' | 'turbo' | 'base') the pipeline was built for
+let currentKey = null; // config key ('auto' | 'turbo' | ...) the pipeline was built for
 let currentModelId = null; // actual model id that loaded
 let currentDevice = null;
 
-// Serialize inferences (warm-up and real requests share one ORT session).
+let cleaner = null;
+let cleanerLoading = null;
+let cleanerBroken = false;
+
+// Serialize inferences (warm-up and real requests share ORT sessions).
 let inferenceQueue = Promise.resolve();
 function enqueue(fn) {
   const run = inferenceQueue.then(fn, fn);
@@ -46,27 +65,44 @@ async function detectHardware() {
 
 // Ordered list of (model, device, dtype) attempts. The first that loads wins.
 function buildAttempts(config, hw) {
+  const gpu = hw.device === 'webgpu';
   const turboGpu = {
-    id: TURBO,
+    id: MODELS.turbo,
     device: 'webgpu',
     dtype: { encoder_model: hw.f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' },
   };
-  const baseGpu = { id: BASE, device: 'webgpu', dtype: 'fp32' };
-  const baseWasm = { id: BASE, device: 'wasm', dtype: 'q8' };
-  const turboWasm = { id: TURBO, device: 'wasm', dtype: 'q8' };
+  const turboWasm = { id: MODELS.turbo, device: 'wasm', dtype: 'q8' };
+  const baseGpu = { id: MODELS.base, device: 'webgpu', dtype: 'fp32' };
+  const baseWasm = { id: MODELS.base, device: 'wasm', dtype: 'q8' };
+  const parakeetGpu = {
+    id: MODELS.parakeet,
+    device: 'webgpu',
+    dtype: hw.f16 ? 'q4f16' : 'q4',
+  };
+  const parakeetWasm = { id: MODELS.parakeet, device: 'wasm', dtype: 'q8' };
+  const cohereGpu = { id: MODELS.cohere, device: 'webgpu', dtype: 'q4' };
 
-  if (config.model === 'turbo') {
-    return hw.device === 'webgpu' ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
+  switch (config.model) {
+    case 'turbo':
+      return gpu ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
+    case 'parakeet':
+      // CTC decodes fast even on CPU, so its own WASM build is a fine fallback.
+      return gpu ? [parakeetGpu, parakeetWasm] : [parakeetWasm];
+    case 'cohere':
+      // 2B params — only viable on GPU; fall back to whisper rather than
+      // an unusably slow CPU run.
+      return gpu ? [cohereGpu, baseWasm] : [baseWasm];
+    case 'base':
+      return gpu ? [baseGpu, baseWasm] : [baseWasm];
+    default:
+      // auto: turbo only on GPUs with f16 (without it the fp32 encoder is
+      // huge and slow); otherwise base, GPU first. The background may have
+      // already rewritten auto -> base based on measured performance.
+      if (gpu) {
+        return hw.f16 ? [turboGpu, baseGpu, baseWasm] : [baseGpu, baseWasm];
+      }
+      return [baseWasm];
   }
-  if (config.model === 'base') {
-    return hw.device === 'webgpu' ? [baseGpu, baseWasm] : [baseWasm];
-  }
-  // auto: turbo only on GPUs with f16 (without it the fp32 encoder is huge
-  // and slow); otherwise base, GPU first.
-  if (hw.device === 'webgpu') {
-    return hw.f16 ? [turboGpu, baseGpu, baseWasm] : [baseGpu, baseWasm];
-  }
-  return [baseWasm];
 }
 
 // Aggregate per-file progress into one overall percentage.
@@ -98,6 +134,18 @@ function makeProgressReporter() {
       self.postMessage({ type: 'progress', progress: pct, loaded, total });
     }
   };
+}
+
+function keyFor(config) {
+  return config.model || 'auto';
+}
+
+function shortName(id) {
+  if (id.includes('turbo')) return 'Whisper Turbo';
+  if (id.includes('whisper')) return 'Whisper Base';
+  if (id.includes('parakeet')) return 'Parakeet';
+  if (id.includes('cohere')) return 'Cohere Transcribe';
+  return id;
 }
 
 async function getPipeline(config) {
@@ -145,13 +193,90 @@ async function getPipeline(config) {
   }
 }
 
-function keyFor(config) {
-  return config.model || 'auto';
+// ---------------------------------------------------------------------------
+// Gemma 4 cleanup stage (opt-in)
+// ---------------------------------------------------------------------------
+
+const CLEANUP_SYSTEM_PROMPT = [
+  'You clean up dictation transcripts.',
+  'Fix punctuation, capitalization, and obvious transcription artifacts.',
+  'Apply spoken self-corrections (e.g. "no wait, I meant Tuesday" becomes just the corrected text).',
+  'Never add, remove, or reorder content beyond that. Keep the language of the transcript.',
+  'Output ONLY the cleaned text — no quotes, no commentary.',
+].join(' ');
+
+async function getCleaner() {
+  if (cleaner) return cleaner;
+  if (cleanerBroken) return null;
+  if (cleanerLoading) return cleanerLoading;
+
+  cleanerLoading = (async () => {
+    const hw = await detectHardware();
+    if (hw.device !== 'webgpu') {
+      // 2B-parameter LLM on single/quad-thread WASM is not usable.
+      cleanerBroken = true;
+      self.postMessage({
+        type: 'info',
+        text: 'Gemma cleanup needs a GPU — transcripts will be inserted unpolished.',
+      });
+      return null;
+    }
+    try {
+      const gen = await pipeline('text-generation', CLEANER_MODEL, {
+        device: 'webgpu',
+        dtype: hw.f16 ? 'q4f16' : 'q4',
+        progress_callback: makeProgressReporter(),
+      });
+      cleaner = gen;
+      self.postMessage({ type: 'info', text: 'Gemma 4 cleanup ready.' });
+      return gen;
+    } catch (err) {
+      cleanerBroken = true;
+      console.warn('[Kalam] Gemma cleanup failed to load:', err);
+      self.postMessage({
+        type: 'info',
+        text: 'Gemma cleanup failed to load — transcripts will be inserted unpolished.',
+      });
+      return null;
+    }
+  })();
+
+  try {
+    return await cleanerLoading;
+  } finally {
+    cleanerLoading = null;
+  }
 }
 
-function shortName(id) {
-  return id.includes('turbo') ? 'Whisper Turbo' : 'Whisper Base';
+async function cleanupText(rawText) {
+  const gen = await getCleaner();
+  if (!gen) return rawText;
+  try {
+    const messages = [
+      { role: 'system', content: CLEANUP_SYSTEM_PROMPT },
+      { role: 'user', content: rawText },
+    ];
+    const out = await enqueue(() =>
+      gen(messages, { max_new_tokens: 512, do_sample: false })
+    );
+    const reply = out?.[0]?.generated_text;
+    const content = Array.isArray(reply) ? reply.at(-1)?.content : reply;
+    const cleaned = (content || '').trim();
+    // Guard against a misbehaving generation: keep the raw transcript if the
+    // "cleaned" text is empty or wildly different in length.
+    if (!cleaned || cleaned.length < rawText.length / 3 || cleaned.length > rawText.length * 3) {
+      return rawText;
+    }
+    return cleaned;
+  } catch (err) {
+    console.warn('[Kalam] Gemma cleanup failed:', err);
+    return rawText;
+  }
 }
+
+// ---------------------------------------------------------------------------
+// Message handling
+// ---------------------------------------------------------------------------
 
 self.onmessage = async (e) => {
   const m = e.data;
@@ -173,11 +298,17 @@ self.onmessage = async (e) => {
           })
         );
       }
+      if (m.config.cleanup === 'on') {
+        getCleaner(); // kick off the (large, one-time) load in parallel
+      }
     } else if (m.type === 'transcribe') {
       const p = await getPipeline(m.config);
-      const options = { task: 'transcribe' };
-      if (m.config.language && m.config.language !== 'auto') {
-        options.language = m.config.language;
+      const options = {};
+      if (ACCEPTS_LANGUAGE.has(currentModelId)) {
+        options.task = 'transcribe';
+        if (m.config.language && m.config.language !== 'auto') {
+          options.language = m.config.language;
+        }
       }
       const audioSec = m.audio.length / 16000;
       // Measure pure inference time, excluding time spent queued behind the
@@ -187,10 +318,18 @@ self.onmessage = async (e) => {
         t0 = performance.now();
         return p(m.audio, options);
       });
+      let text = (output.text || '').trim();
+      let ms = Math.round(performance.now() - t0);
+
+      if (text && m.config.cleanup === 'on' && !cleanerBroken) {
+        self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
+        text = await cleanupText(text);
+      }
+
       self.postMessage({
         type: 'result',
-        text: (output.text || '').trim(),
-        ms: Math.round(performance.now() - t0),
+        text,
+        ms,
         audioSec: Math.round(audioSec * 10) / 10,
         device: currentDevice,
         model: currentModelId,

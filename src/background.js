@@ -63,7 +63,7 @@ async function toOffscreen(msg, attempt = 0) {
 
 // Offscreen documents can't use chrome.storage, so settings are read here
 // and passed along with the start message.
-const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto' };
+const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off' };
 
 // Auto mode learns from measured performance: once turbo measures far slower
 // than real time on this machine, Auto sticks with base (a sticky flag, not
@@ -78,7 +78,7 @@ async function getEffectiveConfig() {
     ...SETTINGS_DEFAULTS,
     autoPrefersBase: false,
   });
-  const config = { model: items.model, language: items.language };
+  const config = { model: items.model, language: items.language, cleanup: items.cleanup };
   if (config.model === 'auto' && items.autoPrefersBase) {
     config.model = 'base';
   }

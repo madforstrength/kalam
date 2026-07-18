@@ -26,15 +26,23 @@
       <label for="model">Model</label>
       <select id="model">
         <option value="auto">Auto (best for this device)</option>
-        <option value="turbo">Whisper Large v3 Turbo — high accuracy (~600 MB)</option>
-        <option value="base">Whisper Base — light (~80 MB)</option>
+        <option value="parakeet">Parakeet 0.6B — fastest, English only (~450 MB)</option>
+        <option value="turbo">Whisper Large v3 Turbo — ~100 languages (~600 MB)</option>
+        <option value="base">Whisper Base — light, multilingual (~80 MB)</option>
+        <option value="cohere">Cohere Transcribe — top accuracy, 14 languages (~1.2 GB, GPU only)</option>
         <optgroup label="Coming soon">
-          <option disabled>Parakeet TDT v3 — fast, no hallucinations</option>
-          <option disabled>Cohere Transcribe — max accuracy</option>
-          <option disabled>Gemma 4 cleanup pass</option>
+          <option disabled>Parakeet TDT v3 — multilingual (25 European languages)</option>
         </optgroup>
       </select>
       <button id="download-btn" title="Download and prepare this model now">Get</button>
+    </div>
+
+    <div class="row">
+      <label for="cleanup">
+        Polish with Gemma&nbsp;4
+        <span class="sub">punctuation &amp; spoken corrections — ~1.6 GB, GPU only, slower</span>
+      </label>
+      <input type="checkbox" id="cleanup" />
     </div>
 
     <div class="row">

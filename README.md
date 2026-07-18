@@ -67,12 +67,23 @@ Audio never crosses the extension messaging boundary — capture and inference
 both live in the offscreen document; only the finished text is routed back to
 the page.
 
+## Engines
+
+| Engine | Size | Languages | Notes |
+|---|---|---|---|
+| Parakeet CTC 0.6B | ~450 MB | English | Fastest; CTC architecture cannot hallucinate |
+| Whisper Large v3 Turbo | ~600 MB | ~100 | Best language coverage |
+| Whisper Base | ~80 MB | ~100 | Light; CPU-friendly fallback |
+| Cohere Transcribe | ~1.2 GB | 14 (EU/APAC/MENA) | Top leaderboard accuracy; GPU only |
+| Gemma 4 E2B (cleanup) | ~1.6 GB | — | Opt-in transcript polish: punctuation, casing, spoken corrections; GPU only |
+
+"Auto" measures your hardware and picks accordingly, downgrading
+automatically if a model proves too slow on your machine.
+
 ## Roadmap
 
 - [ ] Configurable hotkey
-- [ ] NVIDIA Parakeet TDT v3 engine (faster, hallucination-free, built-in punctuation)
-- [ ] Cohere Transcribe engine (opt-in max-accuracy tier)
-- [ ] Optional Gemma 4 E2B cleanup stage (punctuation, formatting, spoken corrections)
+- [ ] Parakeet TDT v3 (multilingual, 25 European languages — needs a TDT decoder, not yet in Transformers.js)
 - [ ] Custom vocabulary (names, jargon) via decoder prompting
 - [ ] Streaming partial transcripts while the key is held
 - [ ] Toggle mode via `chrome.commands` for pages where content scripts can't run

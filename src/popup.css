@@ -82,6 +82,13 @@ kbd {
   color: #3a3a3c;
 }
 
+.row label .sub {
+  display: block;
+  font-size: 11px;
+  color: #8e8e93;
+  max-width: 230px;
+}
+
 .row select {
   flex: 1;
   min-width: 0;
