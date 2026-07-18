@@ -84,17 +84,22 @@ refreshMicState();
 
 chrome.storage.session.get(['download', 'lastError'], (items) => {
   if (items.download && items.download.progress != null) {
-    showProgress(items.download.progress);
+    showProgress(items.download.progress, items.download.loaded, items.download.total);
   }
   if (items.lastError) {
     $('status').textContent = `Last dictation failed: ${items.lastError}`;
   }
 });
 
-function showProgress(pct) {
+const MB = (bytes) => Math.round(bytes / 1048576);
+
+function showProgress(pct, loaded, total) {
   $('progress-row').hidden = false;
   $('progress-text').textContent = 'Loading speech model…';
-  $('progress-pct').textContent = `${Math.round(pct)}%`;
+  $('progress-pct').textContent =
+    total > 0
+      ? `${Math.round(pct)}% · ${MB(loaded)}/${MB(total)} MB`
+      : `${Math.round(pct)}%`;
   $('progress-fill').style.width = `${pct}%`;
   $('status').textContent = 'Loading model (one time per model)';
 }
@@ -117,7 +122,7 @@ $('download-btn').addEventListener('click', () => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type !== 'kalam:status') return;
   if (msg.status === 'download' && msg.progress != null) {
-    showProgress(msg.progress);
+    showProgress(msg.progress, msg.loaded, msg.total);
   } else if (msg.status === 'info') {
     $('status').textContent = msg.text;
   } else if (msg.status === 'ready') {

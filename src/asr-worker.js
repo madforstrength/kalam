@@ -107,16 +107,29 @@ function buildAttempts(config, hw) {
 // Aggregate per-file progress into one overall percentage.
 function makeProgressReporter() {
   const files = new Map();
+  const pending = new Set();
   let lastSent = -1;
+  let announcedCompiling = false;
   return (p) => {
     if (!p.file) return;
     if (p.status === 'initiate') {
       files.set(p.file, { loaded: 0, total: 0 });
+      pending.add(p.file);
     } else if (p.status === 'progress') {
       files.set(p.file, { loaded: p.loaded || 0, total: p.total || 0 });
     } else if (p.status === 'done') {
       const f = files.get(p.file);
       if (f && f.total) f.loaded = f.total;
+      pending.delete(p.file);
+      // All files fetched: the silent phase that follows is session
+      // creation / GPU compilation — tell the user so it doesn't look hung.
+      if (!pending.size && files.size && !announcedCompiling) {
+        announcedCompiling = true;
+        self.postMessage({
+          type: 'info',
+          text: 'Download complete — preparing model (can take a minute)…',
+        });
+      }
     } else {
       return;
     }
