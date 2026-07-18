@@ -3,6 +3,58 @@
 
 const result = document.getElementById('result');
 
+// --- Live mic level meter ---
+
+let testStream = null;
+let audioCtx = null;
+
+document.getElementById('test').addEventListener('click', async () => {
+  const btn = document.getElementById('test');
+  if (testStream) {
+    testStream.getTracks().forEach((t) => t.stop());
+    testStream = null;
+    if (audioCtx) audioCtx.close();
+    btn.textContent = 'Test microphone';
+    document.getElementById('meter-wrap').hidden = true;
+    return;
+  }
+  try {
+    testStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    result.textContent = '✗ Microphone permission needed first — click "Allow microphone" above.';
+    result.className = 'fail';
+    return;
+  }
+  btn.textContent = 'Stop test';
+  document.getElementById('meter-wrap').hidden = false;
+  document.getElementById('mic-name').textContent =
+    `Device: ${testStream.getAudioTracks()[0]?.label || 'unknown'}`;
+
+  audioCtx = new AudioContext();
+  const source = audioCtx.createMediaStreamSource(testStream);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  const data = new Float32Array(analyser.fftSize);
+  let sawSound = false;
+
+  (function tick() {
+    if (!testStream) return;
+    analyser.getFloatTimeDomainData(data);
+    let peak = 0;
+    for (let i = 0; i < data.length; i++) {
+      const a = Math.abs(data[i]);
+      if (a > peak) peak = a;
+    }
+    document.getElementById('meter').style.width = `${Math.min(100, peak * 160)}%`;
+    if (peak > 0.02) sawSound = true;
+    const st = document.getElementById('meter-status');
+    st.textContent = sawSound ? '✓ Hearing you' : 'Silence so far…';
+    st.style.color = sawSound ? '#30a14e' : '#d70015';
+    requestAnimationFrame(tick);
+  })();
+});
+
 document.getElementById('grant').addEventListener('click', async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });

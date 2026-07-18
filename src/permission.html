@@ -40,6 +40,18 @@
     </p>
     <button id="grant">Allow microphone</button>
     <div id="result"></div>
+
+    <h2 style="font-size:17px;margin-top:36px">Microphone check</h2>
+    <p>Speak normally — the bar should move. If it stays flat, Windows is
+      delivering silence from this device.</p>
+    <button id="test">Test microphone</button>
+    <div id="meter-wrap" hidden style="margin-top:14px">
+      <div id="mic-name" style="font-size:12px;color:#6e6e73;margin-bottom:6px"></div>
+      <div style="height:10px;background:#e5e5ea;border-radius:5px;overflow:hidden">
+        <div id="meter" style="height:100%;width:0;background:#30a14e;transition:width .06s"></div>
+      </div>
+      <div id="meter-status" style="margin-top:6px;font-weight:600"></div>
+    </div>
     <p class="small">
       After allowing, you can close this tab and dictate anywhere by holding
       Ctrl+Space.
