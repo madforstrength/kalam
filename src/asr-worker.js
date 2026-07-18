@@ -32,6 +32,13 @@ const CLEANER_MODEL = 'onnx-community/gemma-4-E2B-it-ONNX';
 // Only Whisper-family pipelines accept language/task generation options.
 const ACCEPTS_LANGUAGE = new Set([MODELS.turbo, MODELS.base]);
 
+// Cohere Transcribe takes `language` too, but supports exactly these 14 and
+// cannot auto-detect — unspecified language silently means English.
+const COHERE_LANGS = new Set([
+  'en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'el', 'ar', 'ja', 'zh', 'vi', 'ko',
+]);
+let warnedCohereLang = false;
+
 let asr = null;
 let loading = null;
 let currentKey = null; // config key ('auto' | 'turbo' | ...) the pipeline was built for
@@ -358,7 +365,22 @@ self.onmessage = async (e) => {
       } else {
         // Seq2seq generation otherwise defaults to a ~20-token budget,
         // which truncates dictation to a single sentence.
-        options.max_new_tokens = 512;
+        options.max_new_tokens = 1024;
+        if (currentModelId === MODELS.cohere) {
+          const lang = m.config.language;
+          if (lang && lang !== 'auto' && COHERE_LANGS.has(lang)) {
+            options.language = lang;
+          } else if (!warnedCohereLang) {
+            warnedCohereLang = true;
+            self.postMessage({
+              type: 'info',
+              text:
+                lang && lang !== 'auto'
+                  ? 'Cohere doesn’t support this language — transcribing as English. Use Whisper for it.'
+                  : 'Cohere can’t auto-detect language — defaulting to English. Pick a language in the popup.',
+            });
+          }
+        }
       }
 
       // Measure pure inference time, excluding time spent queued behind the

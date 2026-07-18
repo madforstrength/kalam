@@ -240,6 +240,16 @@ h1 {
   color: #fff;
 }
 
+.lang-note {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+
 .note {
   font-size: 11px;
   color: var(--muted);

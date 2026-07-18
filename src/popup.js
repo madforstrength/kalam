@@ -68,6 +68,7 @@ chrome.storage.local.get(
     $('model').value = items.model;
     $('language').value = items.language;
     $('cleanup').checked = items.cleanup === 'on';
+    updateLangNote();
     if (items.lastDevice) {
       $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
     }
@@ -77,12 +78,37 @@ chrome.storage.local.get(
   }
 );
 
+const COHERE_LANGS = new Set([
+  'en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'el', 'ar', 'ja', 'zh', 'vi', 'ko',
+]);
+
+// Cohere can't auto-detect and covers only 14 languages — warn inline so a
+// wrong output language is never a surprise.
+function updateLangNote() {
+  const note = $('lang-note');
+  const model = $('model').value;
+  const lang = $('language').value;
+  if (model === 'cohere' && lang === 'auto') {
+    note.textContent =
+      'Cohere can’t auto-detect language and will use English. Pick your language above.';
+    note.hidden = false;
+  } else if (model === 'cohere' && !COHERE_LANGS.has(lang)) {
+    note.textContent =
+      'Cohere doesn’t support this language — choose Whisper Turbo or Base for it.';
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
+}
+
 $('model').addEventListener('change', () => {
   chrome.storage.local.set({ model: $('model').value });
+  updateLangNote();
 });
 
 $('language').addEventListener('change', () => {
   chrome.storage.local.set({ language: $('language').value });
+  updateLangNote();
 });
 
 $('cleanup').addEventListener('change', () => {
