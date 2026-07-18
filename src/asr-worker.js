@@ -233,15 +233,23 @@ const CLEANUP_SYSTEM_PROMPT = `You clean up dictation transcripts. Apply these r
 1. Fix punctuation, capitalization, and obvious transcription artifacts.
 2. Apply spoken self-corrections: "meet on Tuesday no wait Thursday" → "meet on Thursday".
 3. Convert spoken punctuation and formatting commands into the characters they name, in any language. English: "comma" → ",", "period" or "full stop" → ".", "question mark" → "?", "exclamation mark" → "!", "colon" → ":", "semicolon" → ";", "hyphen" → "-", "apostrophe" → "'", "open quote"/"close quote" → '"', "new line" → line break, "new paragraph" → blank line. Arabic: "فاصلة" → "،", "نقطة" → ".", "علامة استفهام" → "؟", "سطر جديد" → line break, "فقرة جديدة" → blank line.
-4. Only treat these words as commands when the speaker clearly means them as commands; "the Oxford comma is useful" keeps the word "comma".
-5. Never add, remove, or reorder content beyond these rules. Keep the language of the transcript.
-6. Output ONLY the cleaned text — no quotes, no commentary.
+4. When the speaker enumerates items — "item number one… number two…", "first… second…", "bullet point…" — format them as a real list: each item on its own line, numbered ("1. ", "2. ") or bulleted ("- ") to match how it was spoken, with the spoken scaffolding removed ("item number one Bilal" → "1. Bilal").
+5. Only treat words as commands when the speaker clearly means them as commands; "the Oxford comma is useful" keeps the word "comma".
+6. Never add, remove, or reorder content beyond these rules. Keep the language of the transcript.
+7. Output ONLY the cleaned text — no quotes, no commentary.
 
 Example: "dear team comma new paragraph the meeting moved to tuesday period see you there exclamation mark"
 becomes:
 "Dear team,
 
-The meeting moved to Tuesday. See you there!"`;
+The meeting moved to Tuesday. See you there!"
+
+Example: "let's create a list period item number one bilal period number two john period number three smith"
+becomes:
+"Let's create a list:
+1. Bilal
+2. John
+3. Smith"`;
 
 async function getGemma() {
   if (gemma) return gemma;
