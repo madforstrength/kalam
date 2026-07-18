@@ -233,9 +233,53 @@ const CLEANUP_SYSTEM_PROMPT = [
   'You clean up dictation transcripts.',
   'Fix punctuation, capitalization, and obvious transcription artifacts.',
   'Apply spoken self-corrections (e.g. "no wait, I meant Tuesday" becomes just the corrected text).',
+  'Convert spoken punctuation or formatting commands into the characters they name (e.g. "comma", "period", "question mark", "new line", "new paragraph").',
   'Never add, remove, or reorder content beyond that. Keep the language of the transcript.',
   'Output ONLY the cleaned text — no quotes, no commentary.',
 ].join(' ');
+
+// ---------------------------------------------------------------------------
+// Spoken punctuation commands: deterministic, engine-independent.
+// ---------------------------------------------------------------------------
+
+const VOICE_COMMANDS = [
+  [/\bnew paragraph\b/gi, '\n\n'],
+  [/\bnew ?line\b/gi, '\n'],
+  [/\bfull stop\b/gi, '.'],
+  [/\bperiod\b/gi, '.'],
+  [/\bcomma\b/gi, ','],
+  [/\bquestion mark\b/gi, '?'],
+  [/\bexclamation (?:mark|point)\b/gi, '!'],
+  [/\bsemicolon\b/gi, ';'],
+  [/\bcolon\b/gi, ':'],
+  [/\bapostrophe\b/gi, "'"],
+  [/\b(?:open|begin) quotes?\b/gi, '"'],
+  [/\b(?:close|end) quotes?\b/gi, '"'],
+  [/\bhyphen\b/gi, '-'],
+  // Arabic
+  [/فاصلة منقوطة/g, '؛'],
+  [/فاصلة/g, '،'],
+  [/نقطة/g, '.'],
+  [/سطر جديد/g, '\n'],
+  [/فقرة جديدة/g, '\n\n'],
+  [/علامة استفهام/g, '؟'],
+];
+
+function applyVoiceCommands(text) {
+  let out = text;
+  for (const [re, sym] of VOICE_COMMANDS) out = out.replace(re, sym);
+  // The command word often gets its own surrounding punctuation from the
+  // ASR ("hello, comma, world") — tidy the seams.
+  out = out.replace(/([.,!?;:،؟'"-])\s*[.,]+/g, '$1'); // ", ," -> ","
+  out = out.replace(/\s+([.,!?;:،؟])/g, '$1'); // no space before punctuation
+  out = out.replace(/[ \t]*\n[ \t]*/g, '\n'); // trim spaces around newlines
+  return out.trim();
+}
+
+function finalizeText(text, config) {
+  if (!text || config.voiceCommands === 'off') return text;
+  return applyVoiceCommands(text);
+}
 
 async function getGemma() {
   if (gemma) return gemma;
@@ -421,7 +465,7 @@ self.onmessage = async (e) => {
       }
       self.postMessage({
         type: 'result',
-        text: parts.join(' '),
+        text: finalizeText(parts.join(' '), m.config),
         ms: Math.round(performance.now() - t0),
         audioSec: Math.round(audioSec * 10) / 10,
         device: 'webgpu',
@@ -501,6 +545,7 @@ self.onmessage = async (e) => {
         ms = Math.round(performance.now() - t0);
       }
       if (text) succeeded.add(currentModelId);
+      text = finalizeText(text, m.config);
 
       if (text && m.config.cleanup === 'on' && !gemmaBroken) {
         self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });

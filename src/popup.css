@@ -468,15 +468,15 @@ select {
   transition: transform 0.15s;
 }
 
-#cleanup:checked ~ .switch {
+.switch-row input:checked ~ .switch {
   background: var(--saffron);
 }
 
-#cleanup:checked ~ .switch::after {
+.switch-row input:checked ~ .switch::after {
   transform: translateX(14px);
 }
 
-#cleanup:focus-visible ~ .switch {
+.switch-row input:focus-visible ~ .switch {
   outline: 2px solid var(--saffron);
   outline-offset: 2px;
 }

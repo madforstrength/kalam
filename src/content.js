@@ -180,7 +180,12 @@
       hideOverlay();
     } else if (el && el.isContentEditable) {
       el.focus();
-      document.execCommand('insertText', false, finalText);
+      // insertText ignores newlines in many editors — insert line by line.
+      const lines = finalText.split('\n');
+      lines.forEach((line, i) => {
+        if (i > 0) document.execCommand('insertParagraph');
+        if (line) document.execCommand('insertText', false, line);
+      });
       hideOverlay();
     } else {
       navigator.clipboard
@@ -198,6 +203,9 @@
 
   // Uses the native value setter so frameworks (React, Vue) see the change.
   function insertIntoField(el, text) {
+    if (el.tagName === 'INPUT') {
+      text = text.replace(/\n+/g, ' '); // single-line fields can't hold newlines
+    }
     const proto =
       el.tagName === 'TEXTAREA'
         ? HTMLTextAreaElement.prototype

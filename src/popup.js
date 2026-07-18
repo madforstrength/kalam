@@ -2,7 +2,13 @@
 
 const $ = (id) => document.getElementById(id);
 
-const DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off', hotkey: 'ctrl+space' };
+const DEFAULTS = {
+  model: 'auto',
+  language: 'auto',
+  cleanup: 'off',
+  hotkey: 'ctrl+space',
+  voiceCommands: 'on',
+};
 
 const HOTKEY_LABELS = {
   'ctrl+space': ['Ctrl', 'Space'],
@@ -99,6 +105,7 @@ chrome.storage.local.get({ ...DEFAULTS }, (items) => {
   $('model').value = items.model;
   $('language').value = items.language;
   $('cleanup').checked = items.cleanup === 'on';
+  $('voicecmd').checked = items.voiceCommands !== 'off';
   $('hotkey').value = items.hotkey;
   updateLangNote();
   updateHintKeys(items.hotkey);
@@ -145,6 +152,10 @@ $('language').addEventListener('change', () => {
 
 $('cleanup').addEventListener('change', () => {
   chrome.storage.local.set({ cleanup: $('cleanup').checked ? 'on' : 'off' });
+});
+
+$('voicecmd').addEventListener('change', () => {
+  chrome.storage.local.set({ voiceCommands: $('voicecmd').checked ? 'on' : 'off' });
 });
 
 $('hotkey').addEventListener('change', () => {
