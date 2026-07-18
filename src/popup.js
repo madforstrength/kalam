@@ -9,9 +9,10 @@ const MODEL_META = [
     key: 'parakeet',
     id: 'onnx-community/parakeet-ctc-0.6b-ONNX',
     name: 'Parakeet 0.6B',
-    desc: 'Disabled — decoding broken in Transformers.js 4.2 (empty output)',
+    desc: 'Disabled — broken upstream (transformers.js#1726)',
     size: '0.6–1.2 GB',
     unavailable: true,
+    hiddenUnlessCached: true,
   },
   {
     key: 'turbo',
@@ -38,7 +39,7 @@ const MODEL_META = [
     key: 'gemma',
     id: 'onnx-community/gemma-4-E2B-it-ONNX',
     name: 'Gemma 4 E2B',
-    desc: 'Transcript polish · GPU',
+    desc: 'Speech-to-text (experimental) + transcript polish · GPU',
     size: '~1.6 GB',
   },
 ];
@@ -256,6 +257,9 @@ async function renderModels() {
 
   for (const m of MODEL_META) {
     const info = cached.get(m.key);
+    // Parakeet row only appears while its (now useless) files are still
+    // cached, so users can reclaim the space.
+    if (m.hiddenUnlessCached && !info) continue;
     // Config/tokenizer files alone are a few MB — require real weights.
     const downloaded = !!info && info.bytes > 30e6;
 

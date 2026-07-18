@@ -10,7 +10,12 @@
 // Every load walks a fallback chain so a dictation always produces a
 // transcript or a visible error — never a silent hang.
 
-import { pipeline, env } from '@huggingface/transformers';
+import {
+  pipeline,
+  env,
+  AutoProcessor,
+  Gemma4ForConditionalGeneration,
+} from '@huggingface/transformers';
 
 env.allowLocalModels = false;
 // Serve the ONNX Runtime WASM binaries bundled with the extension instead of a CDN.
@@ -45,9 +50,15 @@ let currentKey = null; // config key ('auto' | 'turbo' | ...) the pipeline was b
 let currentModelId = null; // actual model id that loaded
 let currentDevice = null;
 
-let cleaner = null;
-let cleanerLoading = null;
-let cleanerBroken = false;
+let gemma = null; // { processor, model } — serves both STT and cleanup
+let gemmaLoading = null;
+let gemmaBroken = false;
+
+const LANG_NAMES = {
+  en: 'English', ar: 'Arabic', ur: 'Urdu', hi: 'Hindi', es: 'Spanish',
+  fr: 'French', de: 'German', pt: 'Portuguese', zh: 'Chinese', ja: 'Japanese',
+  tr: 'Turkish', ru: 'Russian',
+};
 
 // Serialize inferences (warm-up and real requests share ORT sessions).
 let inferenceQueue = Promise.resolve();
@@ -226,64 +237,93 @@ const CLEANUP_SYSTEM_PROMPT = [
   'Output ONLY the cleaned text — no quotes, no commentary.',
 ].join(' ');
 
-async function getCleaner() {
-  if (cleaner) return cleaner;
-  if (cleanerBroken) return null;
-  if (cleanerLoading) return cleanerLoading;
+async function getGemma() {
+  if (gemma) return gemma;
+  if (gemmaBroken) return null;
+  if (gemmaLoading) return gemmaLoading;
 
-  cleanerLoading = (async () => {
+  gemmaLoading = (async () => {
     const hw = await detectHardware();
     if (hw.device !== 'webgpu') {
       // 2B-parameter LLM on single/quad-thread WASM is not usable.
-      cleanerBroken = true;
-      self.postMessage({
-        type: 'info',
-        text: 'Gemma cleanup needs a GPU — transcripts will be inserted unpolished.',
-      });
+      gemmaBroken = true;
+      self.postMessage({ type: 'info', text: 'Gemma 4 needs a GPU.' });
       return null;
     }
     try {
-      const gen = await pipeline('text-generation', CLEANER_MODEL, {
-        device: 'webgpu',
+      const reporter = makeProgressReporter(CLEANER_MODEL);
+      const processor = await AutoProcessor.from_pretrained(CLEANER_MODEL, {
+        progress_callback: reporter,
+      });
+      const model = await Gemma4ForConditionalGeneration.from_pretrained(CLEANER_MODEL, {
         dtype: hw.f16 ? 'q4f16' : 'q4',
-        progress_callback: makeProgressReporter(CLEANER_MODEL),
+        device: 'webgpu',
+        progress_callback: reporter,
       });
-      cleaner = gen;
+      gemma = { processor, model };
       self.postMessage({ type: 'cleaner-ready' });
-      self.postMessage({ type: 'info', text: 'Gemma 4 cleanup ready.' });
-      return gen;
+      self.postMessage({ type: 'info', text: 'Gemma 4 ready.' });
+      return gemma;
     } catch (err) {
-      cleanerBroken = true;
-      console.warn('[Kalam] Gemma cleanup failed to load:', err);
-      self.postMessage({
-        type: 'info',
-        text: 'Gemma cleanup failed to load — transcripts will be inserted unpolished.',
-      });
+      gemmaBroken = true;
+      console.warn('[Kalam] Gemma 4 failed to load:', err);
+      self.postMessage({ type: 'info', text: 'Gemma 4 failed to load.' });
       return null;
     }
   })();
 
   try {
-    return await cleanerLoading;
+    return await gemmaLoading;
   } finally {
-    cleanerLoading = null;
+    gemmaLoading = null;
   }
 }
 
+// One chat-style generation, optionally with an audio segment attached.
+// Audio (when present) must come first in the content array per the model card.
+async function gemmaGenerate(g, messages, audio) {
+  const prompt = g.processor.apply_chat_template(messages, {
+    enable_thinking: false,
+    add_generation_prompt: true,
+  });
+  const inputs = audio
+    ? await g.processor(prompt, audio, { add_special_tokens: false })
+    : await g.processor(prompt, { add_special_tokens: false });
+  const outputs = await g.model.generate({
+    ...inputs,
+    max_new_tokens: 512,
+    do_sample: false,
+  });
+  const decoded = g.processor.batch_decode(
+    outputs.slice(null, [inputs.input_ids.dims.at(-1), null]),
+    { skip_special_tokens: true }
+  );
+  return (decoded[0] || '').trim();
+}
+
+async function gemmaTranscribeChunk(g, audioChunk, language) {
+  const name = LANG_NAMES[language];
+  const instruction = name
+    ? `Transcribe the following speech segment in ${name} into ${name} text. Output only the transcription.`
+    : 'Transcribe the following speech segment in its original language. Output only the transcription.';
+  const messages = [
+    {
+      role: 'user',
+      content: [{ type: 'audio' }, { type: 'text', text: instruction }],
+    },
+  ];
+  return gemmaGenerate(g, messages, audioChunk);
+}
+
 async function cleanupText(rawText) {
-  const gen = await getCleaner();
-  if (!gen) return rawText;
+  const g = await getGemma();
+  if (!g) return rawText;
   try {
     const messages = [
-      { role: 'system', content: CLEANUP_SYSTEM_PROMPT },
-      { role: 'user', content: rawText },
+      { role: 'system', content: [{ type: 'text', text: CLEANUP_SYSTEM_PROMPT }] },
+      { role: 'user', content: [{ type: 'text', text: rawText }] },
     ];
-    const out = await enqueue(() =>
-      gen(messages, { max_new_tokens: 512, do_sample: false })
-    );
-    const reply = out?.[0]?.generated_text;
-    const content = Array.isArray(reply) ? reply.at(-1)?.content : reply;
-    const cleaned = (content || '').trim();
+    const cleaned = await enqueue(() => gemmaGenerate(g, messages, null));
     // Guard against a misbehaving generation: keep the raw transcript if the
     // "cleaned" text is empty or wildly different in length.
     if (!cleaned || cleaned.length < rawText.length / 3 || cleaned.length > rawText.length * 3) {
@@ -326,6 +366,10 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.type === 'preload') {
+      if (m.config.model === 'gemma') {
+        await getGemma();
+        return;
+      }
       const p = await getPipeline(m.config);
       // Warm up once per model while the user is still speaking: the first
       // inference pays shader compilation / session warm-up costs.
@@ -342,11 +386,44 @@ self.onmessage = async (e) => {
           })
         );
       }
-      if (m.config.cleanup === 'on') {
-        getCleaner(); // kick off the (large, one-time) load in parallel
+      if (m.config.cleanup === 'on' || m.config.model === 'gemma') {
+        getGemma(); // kick off the (large, one-time) load in parallel
       }
     } else if (m.type === 'preload-cleaner') {
-      await getCleaner();
+      await getGemma();
+    } else if (m.type === 'transcribe' && m.config.model === 'gemma') {
+      // Gemma 4 as the STT engine: multimodal chat with audio attached,
+      // 28s windows (the model caps audio at 30s per call).
+      const g = await getGemma();
+      if (!g) {
+        self.postMessage({ type: 'error', error: 'Gemma 4 needs a GPU and failed to load.' });
+        return;
+      }
+      const audioSec = m.audio.length / 16000;
+      const t0 = performance.now();
+      const CHUNK = 16000 * 28;
+      const STEP = CHUNK - 16000;
+      const parts = [];
+      const total = m.audio.length > CHUNK ? Math.ceil((m.audio.length - CHUNK) / STEP) + 1 : 1;
+      let n = 0;
+      for (let s = 0; s < m.audio.length; s += STEP) {
+        n++;
+        if (total > 1) {
+          self.postMessage({ type: 'info', text: `Transcribing… part ${n}/${total}` });
+        }
+        const piece = m.audio.slice(s, s + CHUNK);
+        const t = await enqueue(() => gemmaTranscribeChunk(g, piece, m.config.language));
+        if (t) parts.push(t);
+        if (s + CHUNK >= m.audio.length) break;
+      }
+      self.postMessage({
+        type: 'result',
+        text: parts.join(' '),
+        ms: Math.round(performance.now() - t0),
+        audioSec: Math.round(audioSec * 10) / 10,
+        device: 'webgpu',
+        model: CLEANER_MODEL,
+      });
     } else if (m.type === 'transcribe') {
       const p = await getPipeline(m.config);
       const isWhisper = ACCEPTS_LANGUAGE.has(currentModelId);
@@ -422,7 +499,7 @@ self.onmessage = async (e) => {
       }
       if (text) succeeded.add(currentModelId);
 
-      if (text && m.config.cleanup === 'on' && !cleanerBroken) {
+      if (text && m.config.cleanup === 'on' && !gemmaBroken) {
         self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
         text = await cleanupText(text);
       }
