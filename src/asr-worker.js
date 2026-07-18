@@ -289,6 +289,28 @@ async function cleanupText(rawText) {
   }
 }
 
+// Engines without built-in long-form support (Cohere) get manual chunking:
+// ~28s windows with 1s overlap, transcribed sequentially and joined.
+async function transcribeChunked(p, audio, options) {
+  const CHUNK = 16000 * 28;
+  const STEP = CHUNK - 16000;
+  const parts = [];
+  const total = Math.ceil((audio.length - CHUNK) / STEP) + 1;
+  let n = 0;
+  for (let s = 0; s < audio.length; s += STEP) {
+    n++;
+    if (total > 1) {
+      self.postMessage({ type: 'info', text: `Transcribing… part ${n}/${total}` });
+    }
+    const piece = audio.slice(s, s + CHUNK);
+    const out = await enqueue(() => p(piece, options));
+    const t = (out.text || '').trim();
+    if (t) parts.push(t);
+    if (s + CHUNK >= audio.length) break;
+  }
+  return parts.join(' ');
+}
+
 // ---------------------------------------------------------------------------
 // Message handling
 // ---------------------------------------------------------------------------
@@ -320,22 +342,38 @@ self.onmessage = async (e) => {
       await getCleaner();
     } else if (m.type === 'transcribe') {
       const p = await getPipeline(m.config);
+      const isWhisper = ACCEPTS_LANGUAGE.has(currentModelId);
+      const audioSec = m.audio.length / 16000;
       const options = {};
-      if (ACCEPTS_LANGUAGE.has(currentModelId)) {
+      if (isWhisper) {
         options.task = 'transcribe';
         if (m.config.language && m.config.language !== 'auto') {
           options.language = m.config.language;
         }
+        // Whisper reads only the first 30s unless chunking is enabled.
+        if (audioSec > 28) {
+          options.chunk_length_s = 30;
+          options.stride_length_s = 5;
+        }
+      } else {
+        // Seq2seq generation otherwise defaults to a ~20-token budget,
+        // which truncates dictation to a single sentence.
+        options.max_new_tokens = 512;
       }
-      const audioSec = m.audio.length / 16000;
+
       // Measure pure inference time, excluding time spent queued behind the
       // one-time warm-up run.
-      let t0 = 0;
-      const output = await enqueue(() => {
-        t0 = performance.now();
-        return p(m.audio, options);
-      });
-      let text = (output.text || '').trim();
+      let t0 = performance.now();
+      let text;
+      if (!isWhisper && audioSec > 30) {
+        text = await transcribeChunked(p, m.audio, options);
+      } else {
+        const output = await enqueue(() => {
+          t0 = performance.now();
+          return p(m.audio, options);
+        });
+        text = (output.text || '').trim();
+      }
       let ms = Math.round(performance.now() - t0);
 
       // Cohere's decoder can go stale after a generation: real audio starts
