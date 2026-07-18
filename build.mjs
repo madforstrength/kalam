@@ -36,6 +36,8 @@ function copyStatic() {
     cpSync(`src/${f}`, `${dist}/${f}`);
   }
 
+  cpSync('src/icons', `${dist}/icons`, { recursive: true });
+
   // ONNX Runtime WASM binaries, served locally (no CDN — privacy guarantee).
   // Copy every runtime variant: the backend picks one at runtime (plain for
   // WASM, asyncify/jspi/jsep for WebGPU depending on ORT version and flags).

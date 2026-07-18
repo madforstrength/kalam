@@ -2,7 +2,24 @@
 
 const $ = (id) => document.getElementById(id);
 
-const DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off' };
+const DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off', hotkey: 'ctrl+space' };
+
+const HOTKEY_LABELS = {
+  'ctrl+space': ['Ctrl', 'Space'],
+  'ctrl+shift+space': ['Ctrl', 'Shift', 'Space'],
+  rctrl: ['Right Ctrl'],
+  f8: ['F8'],
+  f9: ['F9'],
+};
+
+function updateHintKeys(hotkey) {
+  const span = $('hint-keys');
+  span.textContent = '';
+  (HOTKEY_LABELS[hotkey] || HOTKEY_LABELS['ctrl+space']).forEach((key, i) => {
+    if (i > 0) span.append(Object.assign(document.createElement('span'), { className: 'plus', textContent: '+' }));
+    span.append(Object.assign(document.createElement('kbd'), { textContent: key }));
+  });
+}
 
 const MODEL_META = [
   {
@@ -69,7 +86,9 @@ chrome.storage.local.get(
     $('model').value = items.model;
     $('language').value = items.language;
     $('cleanup').checked = items.cleanup === 'on';
+    $('hotkey').value = items.hotkey;
     updateLangNote();
+    updateHintKeys(items.hotkey);
     if (items.lastDevice) {
       $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
     }
@@ -114,6 +133,11 @@ $('language').addEventListener('change', () => {
 
 $('cleanup').addEventListener('change', () => {
   chrome.storage.local.set({ cleanup: $('cleanup').checked ? 'on' : 'off' });
+});
+
+$('hotkey').addEventListener('change', () => {
+  chrome.storage.local.set({ hotkey: $('hotkey').value });
+  updateHintKeys($('hotkey').value);
 });
 
 // ---------------------------------------------------------------------------

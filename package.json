@@ -1,12 +1,15 @@
 {
   "name": "kalam",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kalam — private, on-device push-to-talk dictation for Chrome. Hold a key, speak, release. No cloud, no account, no audio ever leaves your computer.",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "watch": "node build.mjs --watch"
+    "watch": "node build.mjs --watch",
+    "package": "node build.mjs && powershell -NoProfile -Command \"Compress-Archive -Path dist/* -DestinationPath kalam-extension.zip -Force\"",
+    "test:gemma": "node test/gemma-processor.mjs",
+    "test:parakeet": "node test/parakeet-repro.mjs"
   },
   "keywords": [
     "dictation",

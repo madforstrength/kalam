@@ -35,7 +35,7 @@
     </section>
 
     <p class="hint">
-      Hold <kbd>Ctrl</kbd><span class="plus">+</span><kbd>Space</kbd>
+      Hold <span id="hint-keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>Space</kbd></span>
       <span class="or">or</span> <kbd>F9</kbd> in a text field. Speak. Release.
     </p>
 
@@ -77,6 +77,19 @@
         </select>
       </div>
       <div id="lang-note" class="lang-note" hidden></div>
+    </div>
+
+    <div class="field">
+      <label for="hotkey">Hold-to-talk key</label>
+      <div class="control">
+        <select id="hotkey">
+          <option value="ctrl+space">Ctrl + Space</option>
+          <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
+          <option value="rctrl">Right Ctrl (hold)</option>
+          <option value="f8">F8</option>
+          <option value="f9">F9 only</option>
+        </select>
+      </div>
     </div>
 
     <label class="switch-row" for="cleanup">

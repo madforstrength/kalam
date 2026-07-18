@@ -14,15 +14,38 @@
   console.debug('[Kalam] content script ready');
 
   // ---------------------------------------------------------------------------
-  // Hotkey: hold Ctrl+Space, or F9 as fallback for keyboard setups where the
-  // OS/IME intercepts Ctrl+Space. (TODO: make configurable via options)
+  // Hotkey: configurable hold-to-talk key; F9 always works as a fallback for
+  // keyboard setups where the OS/IME intercepts the chosen combo.
   // ---------------------------------------------------------------------------
 
+  let hotkey = 'ctrl+space';
+  try {
+    chrome.storage.local.get({ hotkey: 'ctrl+space' }, (items) => {
+      hotkey = items.hotkey;
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.hotkey) hotkey = changes.hotkey.newValue;
+    });
+  } catch {}
+
+  function noMods(e) {
+    return !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  }
+
   function isHotkeyDown(e) {
-    if (e.code === 'F9' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-      return true;
+    if (e.code === 'F9' && noMods(e)) return true; // universal fallback
+    switch (hotkey) {
+      case 'f8':
+        return e.code === 'F8' && noMods(e);
+      case 'rctrl':
+        return e.code === 'ControlRight' && !e.altKey && !e.metaKey && !e.shiftKey;
+      case 'ctrl+shift+space':
+        return e.code === 'Space' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey;
+      case 'f9':
+        return false; // already handled by the fallback above
+      default: // 'ctrl+space'
+        return e.code === 'Space' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
     }
-    return e.code === 'Space' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   }
 
   function onKeyDown(e) {
@@ -48,8 +71,11 @@
       const released =
         e.code === 'Space' ||
         e.code === 'F9' ||
+        e.code === 'F8' ||
         e.code === 'ControlLeft' ||
-        e.code === 'ControlRight';
+        e.code === 'ControlRight' ||
+        e.code === 'ShiftLeft' ||
+        e.code === 'ShiftRight';
       if (!released) return;
 
       if (Date.now() - holdStartedAt < MIN_HOLD_MS) {
