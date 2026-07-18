@@ -257,14 +257,50 @@
     transcribing: 'Transcribing…',
   };
 
+  // A pill rendered inside a small iframe gets clipped invisible, so frames
+  // forward overlay state to the top frame's content script.
+  const isTop = window === window.top;
+
+  if (isTop) {
+    window.addEventListener('message', (e) => {
+      const d = e.data && e.data.__kalamOverlay;
+      if (!d) return;
+      if (d.action === 'show') showOverlayLocal(String(d.kind || ''), d.message ? String(d.message) : undefined);
+      else if (d.action === 'hide') hideOverlayLocal();
+    });
+  }
+
   function showOverlay(kind, message) {
+    if (!isTop) {
+      try {
+        window.top.postMessage(
+          { __kalamOverlay: { action: 'show', kind, message: message ?? null } },
+          '*'
+        );
+        return;
+      } catch {}
+    }
+    showOverlayLocal(kind, message);
+  }
+
+  function hideOverlay() {
+    if (!isTop) {
+      try {
+        window.top.postMessage({ __kalamOverlay: { action: 'hide' } }, '*');
+        return;
+      } catch {}
+    }
+    hideOverlayLocal();
+  }
+
+  function showOverlayLocal(kind, message) {
     ensureOverlay();
     pill.className = `pill ${kind}`;
     pill.querySelector('#label').textContent = message || LABELS[kind] || '';
     host.style.display = '';
   }
 
-  function hideOverlay() {
+  function hideOverlayLocal() {
     if (host) host.style.display = 'none';
   }
 })();

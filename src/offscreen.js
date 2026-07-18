@@ -8,6 +8,7 @@ let stream = null;
 let recorder = null;
 let chunks = [];
 let cancelled = false;
+let micLabel = 'unknown microphone';
 
 // chrome.storage is unavailable in offscreen documents — the background
 // worker reads settings and sends them with each start message.
@@ -101,6 +102,7 @@ async function start(newConfig) {
     return;
   }
 
+  micLabel = stream.getAudioTracks()[0]?.label || 'unknown microphone';
   cancelled = false;
   chunks = [];
   recorder = new MediaRecorder(stream);
@@ -147,6 +149,22 @@ async function onRecorderStop() {
 
     if (audio.length < 16000 * 0.35) {
       send({ type: 'kalam:transcript', text: '' });
+      return;
+    }
+
+    // Silence guard: Whisper hallucinates phrases like "Thank you." on
+    // silent input. If the capture never rose above the noise floor, report
+    // the device instead of transcribing.
+    let peak = 0;
+    for (let i = 0; i < audio.length; i++) {
+      const a = Math.abs(audio[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak < 0.01) {
+      send({
+        type: 'kalam:transcript',
+        error: `Only silence was captured from "${micLabel}". Check your Windows input device and microphone volume.`,
+      });
       return;
     }
 
