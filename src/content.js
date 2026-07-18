@@ -25,9 +25,7 @@
     return e.code === 'Space' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   }
 
-  window.addEventListener(
-    'keydown',
-    (e) => {
+  function onKeyDown(e) {
       if (!isHotkeyDown(e)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -42,13 +40,10 @@
         showOverlay('error', 'Kalam was updated — refresh this page to dictate here.');
         setTimeout(hideOverlay, 4000);
       }
-    },
-    true
-  );
+  }
+  window.addEventListener('keydown', onKeyDown, true);
 
-  window.addEventListener(
-    'keyup',
-    (e) => {
+  function onKeyUp(e) {
       if (state !== 'listening') return;
       const released =
         e.code === 'Space' ||
@@ -64,9 +59,8 @@
       state = 'transcribing';
       send({ type: 'kalam:stop' });
       showOverlay('transcribing');
-    },
-    true
-  );
+  }
+  window.addEventListener('keyup', onKeyUp, true);
 
   window.addEventListener('blur', () => {
     if (state === 'listening') cancel();
@@ -85,8 +79,20 @@
       chrome.runtime.sendMessage(msg).catch(() => {});
       return true;
     } catch {
+      teardown();
       return false;
     }
+  }
+
+  // This script instance is a zombie (extension reloaded). Remove all its
+  // listeners and UI so the freshly injected instance owns the page.
+  function teardown() {
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('keyup', onKeyUp, true);
+    setTimeout(() => {
+      if (host) host.remove();
+      host = null;
+    }, 4000);
   }
 
   // ---------------------------------------------------------------------------
