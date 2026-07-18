@@ -80,23 +80,35 @@ document.querySelectorAll('.tab').forEach((btn) => {
 // Settings
 // ---------------------------------------------------------------------------
 
-chrome.storage.local.get(
-  { ...DEFAULTS, lastDevice: null, lastModel: null, lastPerf: null },
-  (items) => {
-    $('model').value = items.model;
-    $('language').value = items.language;
-    $('cleanup').checked = items.cleanup === 'on';
-    $('hotkey').value = items.hotkey;
-    updateLangNote();
-    updateHintKeys(items.hotkey);
+// Compose the status line ("Ready — GPU · last: 3s audio → 1.1s") from
+// storage, so it survives progress/info messages overwriting it.
+function renderStatus() {
+  chrome.storage.local.get({ lastDevice: null, lastPerf: null }, (items) => {
+    let line = 'Ready';
     if (items.lastDevice) {
-      $('status').textContent = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
+      line = `Ready — ${items.lastDevice === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
     }
     if (items.lastPerf) {
-      $('status').textContent += ` · last: ${items.lastPerf.audioSec}s audio → ${(items.lastPerf.ms / 1000).toFixed(1)}s (${items.lastPerf.device === 'webgpu' ? 'GPU' : 'CPU'})`;
+      line += ` · last: ${items.lastPerf.audioSec}s audio → ${(items.lastPerf.ms / 1000).toFixed(1)}s (${items.lastPerf.device === 'webgpu' ? 'GPU' : 'CPU'})`;
     }
-  }
-);
+    $('status').textContent = line;
+  });
+}
+
+chrome.storage.local.get({ ...DEFAULTS }, (items) => {
+  $('model').value = items.model;
+  $('language').value = items.language;
+  $('cleanup').checked = items.cleanup === 'on';
+  $('hotkey').value = items.hotkey;
+  updateLangNote();
+  updateHintKeys(items.hotkey);
+});
+renderStatus();
+
+// Refresh stats live if a dictation completes while the popup is open.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.lastPerf) renderStatus();
+});
 
 const COHERE_LANGS = new Set([
   'en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'el', 'ar', 'ja', 'zh', 'vi', 'ko',
@@ -228,9 +240,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     $('status').textContent = msg.text;
   } else if (msg.status === 'ready' || msg.status === 'cleaner-ready') {
     $('progress-row').hidden = true;
-    if (msg.status === 'ready') {
-      $('status').textContent = `Ready — ${msg.device === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
-    }
+    renderStatus();
     if (!$('tab-models').hidden) renderModels();
   }
 });

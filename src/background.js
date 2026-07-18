@@ -134,8 +134,10 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 
       // --- from offscreen document ---
       case 'kalam:status':
-        if (msg.status === 'ready') {
-          chrome.storage.local.set({ lastDevice: msg.device, lastModel: msg.model });
+        if (msg.status === 'ready' || msg.status === 'cleaner-ready') {
+          if (msg.status === 'ready') {
+            chrome.storage.local.set({ lastDevice: msg.device, lastModel: msg.model });
+          }
           chrome.storage.session.remove(['download', 'lastError']);
         } else if (msg.status === 'download') {
           // Persist so the popup can show progress even if opened mid-download.
