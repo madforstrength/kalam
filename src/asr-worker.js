@@ -286,9 +286,10 @@ async function gemmaGenerate(g, messages, audio) {
     enable_thinking: false,
     add_generation_prompt: true,
   });
-  const inputs = audio
-    ? await g.processor(prompt, audio, { add_special_tokens: false })
-    : await g.processor(prompt, { add_special_tokens: false });
+  // Signature is (text, images, audio, options) — audio is the THIRD arg.
+  const inputs = await g.processor(prompt, null, audio ?? null, {
+    add_special_tokens: false,
+  });
   const outputs = await g.model.generate({
     ...inputs,
     max_new_tokens: 512,
@@ -319,9 +320,11 @@ async function cleanupText(rawText) {
   const g = await getGemma();
   if (!g) return rawText;
   try {
+    // Text-only messages must use plain-string content — the chat template
+    // runs string filters (trim) on it and chokes on the array form.
     const messages = [
-      { role: 'system', content: [{ type: 'text', text: CLEANUP_SYSTEM_PROMPT }] },
-      { role: 'user', content: [{ type: 'text', text: rawText }] },
+      { role: 'system', content: CLEANUP_SYSTEM_PROMPT },
+      { role: 'user', content: rawText },
     ];
     const cleaned = await enqueue(() => gemmaGenerate(g, messages, null));
     // Guard against a misbehaving generation: keep the raw transcript if the
