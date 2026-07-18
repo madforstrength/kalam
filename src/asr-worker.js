@@ -50,6 +50,8 @@ function enqueue(fn) {
   return run;
 }
 const warmed = new Set();
+// Model ids that have produced non-empty text at least once this session.
+const succeeded = new Set();
 
 async function detectHardware() {
   try {
@@ -335,6 +337,30 @@ self.onmessage = async (e) => {
       });
       let text = (output.text || '').trim();
       let ms = Math.round(performance.now() - t0);
+
+      // Cohere's decoder can go stale after a generation: real audio starts
+      // returning empty from the second call on. If an engine that already
+      // worked suddenly returns nothing for >=1s of audio, rebuild the
+      // pipeline once and retry.
+      if (
+        !text &&
+        audioSec >= 1 &&
+        currentModelId === MODELS.cohere &&
+        succeeded.has(currentModelId)
+      ) {
+        self.postMessage({ type: 'info', text: 'Engine stalled — reloading model…' });
+        asr = null;
+        currentKey = null;
+        warmed.delete(`${currentModelId}:${currentDevice}`);
+        const p2 = await getPipeline(m.config);
+        const retry = await enqueue(() => {
+          t0 = performance.now();
+          return p2(m.audio, options);
+        });
+        text = (retry.text || '').trim();
+        ms = Math.round(performance.now() - t0);
+      }
+      if (text) succeeded.add(currentModelId);
 
       if (text && m.config.cleanup === 'on' && !cleanerBroken) {
         self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
