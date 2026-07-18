@@ -31,7 +31,11 @@ worker.onmessage = (e) => {
         progress: m.progress,
         loaded: m.loaded,
         total: m.total,
+        model: m.model,
       });
+      break;
+    case 'cleaner-ready':
+      send({ type: 'kalam:status', status: 'cleaner-ready' });
       break;
     case 'fallback':
     case 'info':
@@ -71,6 +75,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   else if (msg.type === 'kalam:offscreen-preload') {
     if (msg.config) config = msg.config;
     worker.postMessage({ type: 'preload', config });
+  } else if (msg.type === 'kalam:offscreen-preload-cleaner') {
+    worker.postMessage({ type: 'preload-cleaner' });
   }
 });
 

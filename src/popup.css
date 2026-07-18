@@ -117,6 +117,135 @@ h1 {
   .wave span { animation: none; }
 }
 
+/* ---------- tabs ---------- */
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  font: 600 12.5px system-ui, sans-serif;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 6px 10px;
+  margin-bottom: -1px;
+  cursor: pointer;
+}
+
+.tab.active {
+  color: var(--ink);
+  border-bottom-color: var(--saffron);
+}
+
+/* ---------- models tab ---------- */
+
+.model-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.model-row:last-child {
+  border-bottom: none;
+}
+
+.mr-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.mr-name {
+  font-weight: 650;
+  font-size: 12.5px;
+}
+
+.mr-desc {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.mr-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.mr-progress .bar {
+  flex: 1;
+}
+
+.mr-pct {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.mr-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.chip {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip.ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.mr-btn {
+  font: 600 11.5px system-ui, sans-serif;
+  color: var(--saffron-deep);
+  background: transparent;
+  border: 1px solid var(--saffron);
+  border-radius: 7px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.mr-btn:hover:not(:disabled) {
+  background: var(--saffron);
+  color: #fff;
+}
+
+.mr-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mr-btn[data-action="delete"] {
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+.mr-btn[data-action="delete"]:hover:not(:disabled) {
+  background: var(--live);
+  border-color: var(--live);
+  color: #fff;
+}
+
+.note {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 10px 2px 0;
+}
+
 /* ---------- state card ---------- */
 
 .card {

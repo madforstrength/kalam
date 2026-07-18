@@ -105,7 +105,7 @@ function buildAttempts(config, hw) {
 }
 
 // Aggregate per-file progress into one overall percentage.
-function makeProgressReporter() {
+function makeProgressReporter(modelId) {
   const files = new Map();
   const pending = new Set();
   let lastSent = -1;
@@ -143,7 +143,7 @@ function makeProgressReporter() {
     const pct = Math.min(99, Math.round((loaded / total) * 100));
     if (pct !== lastSent) {
       lastSent = pct;
-      self.postMessage({ type: 'progress', progress: pct, loaded, total });
+      self.postMessage({ type: 'progress', progress: pct, loaded, total, model: modelId });
     }
   };
 }
@@ -175,7 +175,7 @@ async function getPipeline(config) {
         const p = await pipeline('automatic-speech-recognition', a.id, {
           device: a.device,
           dtype: a.dtype,
-          progress_callback: makeProgressReporter(),
+          progress_callback: makeProgressReporter(a.id),
         });
         asr = p;
         currentKey = keyFor(config);
@@ -237,9 +237,10 @@ async function getCleaner() {
       const gen = await pipeline('text-generation', CLEANER_MODEL, {
         device: 'webgpu',
         dtype: hw.f16 ? 'q4f16' : 'q4',
-        progress_callback: makeProgressReporter(),
+        progress_callback: makeProgressReporter(CLEANER_MODEL),
       });
       cleaner = gen;
+      self.postMessage({ type: 'cleaner-ready' });
       self.postMessage({ type: 'info', text: 'Gemma 4 cleanup ready.' });
       return gen;
     } catch (err) {
@@ -313,6 +314,8 @@ self.onmessage = async (e) => {
       if (m.config.cleanup === 'on') {
         getCleaner(); // kick off the (large, one-time) load in parallel
       }
+    } else if (m.type === 'preload-cleaner') {
+      await getCleaner();
     } else if (m.type === 'transcribe') {
       const p = await getPipeline(m.config);
       const options = {};

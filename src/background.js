@@ -115,10 +115,17 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       case 'kalam:cancel':
         toOffscreen({ type: 'kalam:offscreen-cancel' });
         break;
-      // From the popup: download/prepare the selected model now.
+      // From the popup: download/prepare a model now (msg.model overrides the
+      // configured one; 'gemma' targets the cleanup model).
       case 'kalam:preload': {
         await ensureOffscreen();
-        toOffscreen({ type: 'kalam:offscreen-preload', config: await getEffectiveConfig() });
+        if (msg.model === 'gemma') {
+          toOffscreen({ type: 'kalam:offscreen-preload-cleaner' });
+          break;
+        }
+        const config = await getEffectiveConfig();
+        if (msg.model) config.model = msg.model;
+        toOffscreen({ type: 'kalam:offscreen-preload', config });
         break;
       }
 
@@ -130,7 +137,12 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         } else if (msg.status === 'download') {
           // Persist so the popup can show progress even if opened mid-download.
           chrome.storage.session.set({
-            download: { progress: msg.progress, loaded: msg.loaded, total: msg.total },
+            download: {
+              progress: msg.progress,
+              loaded: msg.loaded,
+              total: msg.total,
+              model: msg.model,
+            },
           });
         }
         await forwardToCaller(msg);

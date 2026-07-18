@@ -1,8 +1,65 @@
-// Kalam popup: settings, mic permission state, and model download progress.
+// Kalam popup: settings, mic permission state, model manager, progress.
 
 const $ = (id) => document.getElementById(id);
 
 const DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off' };
+
+const MODEL_META = [
+  {
+    key: 'parakeet',
+    id: 'onnx-community/parakeet-ctc-0.6b-ONNX',
+    name: 'Parakeet 0.6B',
+    desc: 'Fastest · English only',
+    size: '0.6–1.2 GB',
+  },
+  {
+    key: 'turbo',
+    id: 'onnx-community/whisper-large-v3-turbo',
+    name: 'Whisper Turbo',
+    desc: 'High accuracy · ~100 languages',
+    size: '~600 MB',
+  },
+  {
+    key: 'base',
+    id: 'onnx-community/whisper-base',
+    name: 'Whisper Base',
+    desc: 'Light · multilingual',
+    size: '~80 MB',
+  },
+  {
+    key: 'cohere',
+    id: 'onnx-community/cohere-transcribe-03-2026-ONNX',
+    name: 'Cohere Transcribe',
+    desc: 'Top accuracy · 14 languages · GPU',
+    size: '~1.2 GB',
+  },
+  {
+    key: 'gemma',
+    id: 'onnx-community/gemma-4-E2B-it-ONNX',
+    name: 'Gemma 4 E2B',
+    desc: 'Transcript polish · GPU',
+    size: '~1.6 GB',
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+document.querySelectorAll('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document
+      .querySelectorAll('.tab')
+      .forEach((b) => b.classList.toggle('active', b === btn));
+    $('tab-dictation').hidden = btn.dataset.tab !== 'dictation';
+    $('tab-models').hidden = btn.dataset.tab !== 'models';
+    if (btn.dataset.tab === 'models') renderModels();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
 
 chrome.storage.local.get(
   { ...DEFAULTS, lastDevice: null, lastModel: null, lastPerf: null },
@@ -31,7 +88,9 @@ $('cleanup').addEventListener('change', () => {
   chrome.storage.local.set({ cleanup: $('cleanup').checked ? 'on' : 'off' });
 });
 
-// --- Is the content script alive on the current page? ---
+// ---------------------------------------------------------------------------
+// Is the content script alive on the current page?
+// ---------------------------------------------------------------------------
 
 async function checkPageState() {
   const el = $('page-state');
@@ -45,21 +104,18 @@ async function checkPageState() {
   }
   try {
     await chrome.tabs.sendMessage(tab.id, { type: 'kalam:ping' });
-    el.textContent = '✓ Active on this page — hold Ctrl+Space or F9 in a text field.';
+    el.textContent = '✓ Active on this page';
     el.className = 'page-state ok';
   } catch {
-    el.textContent =
-      '✗ Not loaded on this page yet — refresh the page (F5), then try again.';
+    el.textContent = '✗ Not loaded on this page yet — refresh the page (F5), then try again.';
     el.className = 'page-state bad';
   }
 }
 checkPageState();
 
-// --- Microphone permission state ---
-// The authoritative signal is the micGranted flag: set by the permission
-// page on success and by any successful recording; cleared on mic-denied.
-// Device labels / permissions.query are fallbacks (both can misreport in
-// extension popups).
+// ---------------------------------------------------------------------------
+// Microphone permission state
+// ---------------------------------------------------------------------------
 
 async function refreshMicState() {
   const { micGranted } = await chrome.storage.local.get({ micGranted: false });
@@ -80,16 +136,14 @@ async function refreshMicState() {
 }
 refreshMicState();
 
-// --- Restore in-flight download / last error when the popup opens ---
-
-chrome.storage.session.get(['download', 'lastError'], (items) => {
-  if (items.download && items.download.progress != null) {
-    showProgress(items.download.progress, items.download.loaded, items.download.total);
-  }
-  if (items.lastError) {
-    $('status').textContent = `Last dictation failed: ${items.lastError}`;
-  }
+$('mic-btn').addEventListener('click', () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
+  window.close();
 });
+
+// ---------------------------------------------------------------------------
+// Global progress (state card on the Dictation tab)
+// ---------------------------------------------------------------------------
 
 const MB = (bytes) => Math.round(bytes / 1048576);
 
@@ -104,30 +158,140 @@ function showProgress(pct, loaded, total) {
   $('status').textContent = 'Loading model (one time per model)';
 }
 
-$('mic-btn').addEventListener('click', () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
-  window.close();
+chrome.storage.session.get(['download', 'lastError'], (items) => {
+  if (items.download && items.download.progress != null) {
+    showProgress(items.download.progress, items.download.loaded, items.download.total);
+  }
+  if (items.lastError) {
+    $('status').textContent = `Last dictation failed: ${items.lastError}`;
+  }
 });
-
-// --- Download / prepare the selected model without dictating ---
-
-$('download-btn').addEventListener('click', () => {
-  $('download-btn').disabled = true;
-  $('status').textContent = 'Preparing model…';
-  chrome.runtime.sendMessage({ type: 'kalam:preload' }).catch(() => {});
-});
-
-// --- Download progress (broadcast by the offscreen document) ---
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type !== 'kalam:status') return;
   if (msg.status === 'download' && msg.progress != null) {
     showProgress(msg.progress, msg.loaded, msg.total);
+    if (msg.model) updateRowProgress(msg.model, msg.progress, msg.loaded, msg.total);
   } else if (msg.status === 'info') {
     $('status').textContent = msg.text;
-  } else if (msg.status === 'ready') {
+  } else if (msg.status === 'ready' || msg.status === 'cleaner-ready') {
     $('progress-row').hidden = true;
-    $('download-btn').disabled = false;
-    $('status').textContent = `Ready — ${msg.device === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
+    if (msg.status === 'ready') {
+      $('status').textContent = `Ready — ${msg.device === 'webgpu' ? 'GPU accelerated' : 'CPU (WASM)'}`;
+    }
+    if (!$('tab-models').hidden) renderModels();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Models tab: inspect the Transformers.js cache, download, delete
+// ---------------------------------------------------------------------------
+
+function fmtBytes(b) {
+  return b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
+}
+
+async function scanCache() {
+  const result = new Map();
+  try {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) {
+        const meta = MODEL_META.find((m) => req.url.includes(m.id));
+        if (!meta) continue;
+        const resp = await cache.match(req);
+        const len = Number(resp?.headers?.get('content-length')) || 0;
+        const cur = result.get(meta.key) || { bytes: 0, files: 0 };
+        cur.bytes += len;
+        cur.files += 1;
+        result.set(meta.key, cur);
+      }
+    }
+  } catch (err) {
+    console.warn('[Kalam] cache scan failed:', err);
+  }
+  return result;
+}
+
+async function deleteModel(meta) {
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name);
+    for (const req of await cache.keys()) {
+      if (req.url.includes(meta.id)) await cache.delete(req);
+    }
+  }
+}
+
+async function renderModels() {
+  const list = $('model-list');
+  const cached = await scanCache();
+  list.textContent = '';
+
+  for (const m of MODEL_META) {
+    const info = cached.get(m.key);
+    // Config/tokenizer files alone are a few MB — require real weights.
+    const downloaded = !!info && info.bytes > 30e6;
+
+    const row = document.createElement('div');
+    row.className = 'model-row';
+    row.dataset.key = m.key;
+    row.dataset.id = m.id;
+
+    const main = document.createElement('div');
+    main.className = 'mr-main';
+    main.innerHTML = `
+      <div class="mr-name"></div>
+      <div class="mr-desc"></div>
+      <div class="mr-progress" hidden>
+        <div class="bar"><div class="fill"></div></div>
+        <span class="mr-pct"></span>
+      </div>`;
+    main.querySelector('.mr-name').textContent = m.name;
+    main.querySelector('.mr-desc').textContent = `${m.desc} · ${m.size}`;
+
+    const side = document.createElement('div');
+    side.className = 'mr-side';
+    const chip = document.createElement('span');
+    chip.className = downloaded ? 'chip ok' : 'chip';
+    chip.textContent = downloaded ? `On device · ${fmtBytes(info.bytes)}` : 'Not downloaded';
+    const btn = document.createElement('button');
+    btn.className = 'mr-btn';
+    btn.dataset.action = downloaded ? 'delete' : 'download';
+    btn.textContent = downloaded ? 'Delete' : 'Download';
+    side.append(chip, btn);
+
+    row.append(main, side);
+    list.appendChild(row);
+  }
+}
+
+$('model-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button.mr-btn');
+  if (!btn) return;
+  const row = btn.closest('.model-row');
+  const meta = MODEL_META.find((m) => m.key === row.dataset.key);
+  if (!meta) return;
+
+  if (btn.dataset.action === 'download') {
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    chrome.runtime.sendMessage({ type: 'kalam:preload', model: meta.key }).catch(() => {});
+  } else {
+    btn.disabled = true;
+    await deleteModel(meta);
+    renderModels();
+  }
+});
+
+function updateRowProgress(modelId, pct, loaded, total) {
+  const row = document.querySelector(`.model-row[data-id="${CSS.escape(modelId)}"]`);
+  if (!row) return;
+  const prog = row.querySelector('.mr-progress');
+  prog.hidden = false;
+  row.querySelector('.fill').style.width = `${pct}%`;
+  row.querySelector('.mr-pct').textContent =
+    total > 0 ? `${Math.round(pct)}% · ${MB(loaded)}/${MB(total)} MB` : `${Math.round(pct)}%`;
+  const btn = row.querySelector('.mr-btn');
+  btn.disabled = true;
+  btn.textContent = 'Downloading…';
+}

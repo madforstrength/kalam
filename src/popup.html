@@ -16,6 +16,12 @@
       </div>
     </header>
 
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="dictation" role="tab">Dictation</button>
+      <button class="tab" data-tab="models" role="tab">Models</button>
+    </nav>
+
+    <section id="tab-dictation">
     <section class="card" id="state-card">
       <div id="status">Ready</div>
       <div id="progress-row" hidden>
@@ -43,15 +49,14 @@
       <div class="control">
         <select id="model">
           <option value="auto">Auto — best for this device</option>
-          <option value="parakeet">Parakeet 0.6B — fastest, English only (0.6–1.2 GB)</option>
-          <option value="turbo">Whisper Turbo — ~100 languages (~600 MB)</option>
-          <option value="base">Whisper Base — light, multilingual (~80 MB)</option>
-          <option value="cohere">Cohere Transcribe — top accuracy, 14 languages (~1.2 GB, GPU)</option>
+          <option value="parakeet">Parakeet 0.6B — fastest, English only</option>
+          <option value="turbo">Whisper Turbo — ~100 languages</option>
+          <option value="base">Whisper Base — light, multilingual</option>
+          <option value="cohere">Cohere Transcribe — top accuracy, 14 languages (GPU)</option>
           <optgroup label="Coming soon">
             <option disabled>Parakeet TDT v3 — 25 European languages</option>
           </optgroup>
         </select>
-        <button id="download-btn" title="Download and prepare this model now">Get</button>
       </div>
     </div>
 
@@ -84,6 +89,16 @@
       <input type="checkbox" id="cleanup" />
       <span class="switch" aria-hidden="true"></span>
     </label>
+
+    </section>
+
+    <section id="tab-models" hidden>
+      <div id="model-list"></div>
+      <p class="note">
+        Models download once from huggingface.co and are stored in Chrome's
+        cache on this computer. Nothing is sent anywhere.
+      </p>
+    </section>
 
     <footer>
       Everything runs on this computer. No audio or text ever leaves it.
