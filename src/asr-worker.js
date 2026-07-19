@@ -26,6 +26,17 @@ env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
   ? Math.min(4, self.navigator?.hardwareConcurrency || 1)
   : 1;
 
+// A WASM heap overrun or lost GPU device corrupts the runtime beyond repair
+// inside this worker — tell the offscreen document so it can respawn us.
+self.addEventListener('unhandledrejection', (ev) => {
+  const reason = String(ev.reason?.message || ev.reason || 'unknown error');
+  if (/memory access out of bounds|device.*lost|getBindGroupLayout/i.test(reason)) {
+    self.postMessage({ type: 'fatal', error: reason });
+  } else {
+    self.postMessage({ type: 'error', error: reason });
+  }
+});
+
 const MODELS = {
   turbo: 'onnx-community/whisper-large-v3-turbo',
   base: 'onnx-community/whisper-base',
@@ -191,9 +202,15 @@ function shortName(id) {
 }
 
 function dropPipeline() {
+  const old = asr;
   asr = null;
   asrMeta = null;
   currentKey = null;
+  // Free the old session's GPU/WASM memory — models otherwise accumulate
+  // across engine switches until the device is lost or the heap overruns.
+  if (old) {
+    enqueue(() => old.dispose?.()).catch?.(() => {});
+  }
 }
 
 // Resolves to { p, modelId, device }. Never hands back an in-flight load for
@@ -223,9 +240,13 @@ async function getPipeline(config) {
           dtype: a.dtype,
           progress_callback: makeProgressReporter(a.id),
         });
+        const old = asr;
         asr = p;
         asrMeta = { modelId: a.id, device: a.device };
         currentKey = key;
+        if (old && old !== p) {
+          enqueue(() => old.dispose?.()).catch?.(() => {});
+        }
         self.postMessage({ type: 'ready', device: a.device, model: a.id });
         return { p, modelId: a.id, device: a.device };
       } catch (err) {

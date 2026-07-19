@@ -2,7 +2,29 @@
 // Audio is captured, decoded, and transcribed entirely inside this document —
 // only the finished transcript ever crosses the extension messaging boundary.
 
-const worker = new Worker('asr-worker.js', { type: 'module' });
+// The engine worker can be killed and respawned after a fatal runtime
+// corruption (WASM heap overrun, lost GPU device) — models reload from
+// cache on the next dictation.
+let worker = null;
+
+function spawnWorker() {
+  try {
+    worker?.terminate();
+  } catch {}
+  worker = new Worker('asr-worker.js', { type: 'module' });
+  worker.onmessage = handleWorkerMessage;
+  worker.onerror = (e) => workerCrashed(e.message || 'Worker error');
+}
+
+function workerCrashed(reason) {
+  console.warn('[Kalam] engine worker crashed, respawning:', reason);
+  send({
+    type: 'kalam:transcript',
+    error: 'Engine crashed — recovered, please dictate again.',
+    id: currentId,
+  });
+  spawnWorker();
+}
 
 let stream = null;
 let recorder = null;
@@ -30,9 +52,12 @@ function send(msg) {
 // Worker -> extension
 // ---------------------------------------------------------------------------
 
-worker.onmessage = (e) => {
+function handleWorkerMessage(e) {
   const m = e.data;
   switch (m.type) {
+    case 'fatal':
+      workerCrashed(m.error);
+      return;
     case 'progress':
       send({
         type: 'kalam:status',
@@ -68,11 +93,9 @@ worker.onmessage = (e) => {
       send({ type: 'kalam:transcript', error: m.error, id: m.id });
       break;
   }
-};
+}
 
-worker.onerror = (e) => {
-  send({ type: 'kalam:transcript', error: e.message || 'Worker failed to load.' });
-};
+spawnWorker();
 
 // ---------------------------------------------------------------------------
 // Extension -> offscreen
