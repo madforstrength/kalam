@@ -6,9 +6,13 @@ const worker = new Worker('asr-worker.js', { type: 'module' });
 
 let stream = null;
 let recorder = null;
-let chunks = [];
 let cancelled = false;
 let micLabel = 'unknown microphone';
+// Generation counter: every start supersedes all previous recordings, so a
+// stale recorder (lost stop message, boot race) can never leak minutes of
+// old audio into the next dictation.
+let recSeq = 0;
+const MAX_RECORDING_MS = 120000;
 
 // chrome.storage is unavailable in offscreen documents — the background
 // worker reads settings and sends them with each start message.
@@ -83,9 +87,21 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 async function start(newConfig) {
   if (newConfig) config = newConfig;
-  if (recorder && recorder.state === 'recording') return;
+
+  // A previous recording still live means a stop got lost — discard it and
+  // start fresh rather than silently accumulating audio.
+  if (recorder && recorder.state === 'recording') {
+    cancelled = true;
+    try {
+      recorder.stop();
+    } catch {}
+  }
+  releaseMic();
+
+  const myId = ++recSeq;
+  let s;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    s = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
@@ -101,16 +117,33 @@ async function start(newConfig) {
     }
     return;
   }
+  if (myId !== recSeq) {
+    // Superseded while waiting for the mic.
+    s.getTracks().forEach((t) => t.stop());
+    return;
+  }
 
+  stream = s;
   micLabel = stream.getAudioTracks()[0]?.label || 'unknown microphone';
   cancelled = false;
-  chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
+  const parts = [];
+  const rec = new MediaRecorder(stream);
+  rec.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) parts.push(e.data);
   };
-  recorder.onstop = onRecorderStop;
-  recorder.start();
+  rec.onstop = () => handleStop(myId, rec, parts);
+  recorder = rec;
+  rec.start();
+
+  // Hard cap: nobody holds the key for two minutes; a recorder alive that
+  // long is a leak.
+  setTimeout(() => {
+    if (myId === recSeq && rec.state === 'recording') {
+      try {
+        rec.stop();
+      } catch {}
+    }
+  }, MAX_RECORDING_MS);
 
   // Warm up the model while the user is speaking. On first run this kicks off
   // the (one-time) download, and the progress overlay keeps the user informed.
@@ -133,7 +166,8 @@ function releaseMic() {
   }
 }
 
-async function onRecorderStop() {
+async function handleStop(myId, rec, parts) {
+  if (myId !== recSeq) return; // stale recorder — a newer dictation owns the mic
   // Release the mic immediately so Chrome's recording indicator disappears
   // the moment the user lets go of the key.
   releaseMic();
@@ -143,8 +177,7 @@ async function onRecorderStop() {
   }
 
   try {
-    const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-    chunks = [];
+    const blob = new Blob(parts, { type: rec.mimeType || 'audio/webm' });
     const audio = await decodeTo16kMono(blob);
 
     if (audio.length < 16000 * 0.35) {
