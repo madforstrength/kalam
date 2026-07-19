@@ -669,9 +669,18 @@ self.onmessage = async (e) => {
       if (text) succeeded.add(`${modelId}|${device}`);
 
       if (text && m.config.cleanup === 'on') {
-        if (!gemmaBroken) {
+        if (!gemmaBroken && gemma) {
+          // Only polish when Gemma is actually ready — never hold the
+          // user's words hostage behind a multi-GB load.
           self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
           text = await cleanupText(text);
+        } else if (!gemmaBroken) {
+          getGemma(); // keep the load going for next time
+          self.postMessage({
+            type: 'info',
+            text: 'Gemma is still preparing — inserting unpolished this time.',
+          });
+          text = applyVoiceCommands(text);
         }
         if (gemmaBroken) {
           // Polish was requested but Gemma can't run on this hardware —

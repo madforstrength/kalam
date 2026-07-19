@@ -216,7 +216,8 @@
           msg.total > 0
             ? ` (${Math.round(msg.loaded / 1048576)}/${Math.round(msg.total / 1048576)} MB)`
             : '';
-        showOverlay('download', `Loading speech model ${pct}${mb}`);
+        const which = msg.model ? msg.model.split('/').pop() : 'speech model';
+        showOverlay('download', `Loading ${which} ${pct}${mb}`);
       } else if (msg.status === 'info') {
         showOverlay('download', msg.text);
       } else if (msg.status === 'ready' || msg.status === 'cleaner-ready') {
