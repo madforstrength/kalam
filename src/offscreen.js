@@ -100,9 +100,11 @@ async function start(newConfig, dictId) {
   if (newConfig) config = newConfig;
 
   // The stop/cancel for this dictation already arrived (message race) —
-  // never start a recording nobody will stop.
+  // never start a recording nobody will stop, but DO answer so the page
+  // isn't left waiting for a transcript that will never come.
   if (dictId && finishedIds.has(dictId)) {
     finishedIds.delete(dictId);
+    send({ type: 'kalam:transcript', text: '', id: dictId });
     return;
   }
   currentId = dictId || null;
@@ -207,6 +209,12 @@ async function handleStop(myId, rec, parts, dictId) {
 
   try {
     const blob = new Blob(parts, { type: rec.mimeType || 'audio/webm' });
+    // A recording of only a few ms produces a header-less blob that
+    // decodeAudioData rejects — treat it as "heard nothing", not an error.
+    if (blob.size < 2048) {
+      send({ type: 'kalam:transcript', text: '', id: dictId });
+      return;
+    }
     const audio = await decodeTo16kMono(blob);
 
     if (audio.length < 16000 * 0.35) {

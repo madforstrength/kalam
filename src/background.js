@@ -89,6 +89,16 @@ async function toOffscreen(msg, attempt = 0) {
   console.warn('[Kalam] offscreen never acked', msg.type);
 }
 
+// Dictation control messages MUST reach the offscreen document in order —
+// the start path is slower (storage reads, offscreen boot, ack retries), so
+// without a FIFO a quick release lets stop overtake start and the dictation
+// is silently lost.
+let dictationChain = Promise.resolve();
+function chainDictationOp(fn) {
+  dictationChain = dictationChain.then(fn, fn);
+  return dictationChain;
+}
+
 // --- Overlay bridge token ----------------------------------------------------
 // Content scripts authenticate cross-frame overlay postMessages with a
 // session token pages cannot read.
@@ -154,19 +164,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // --- from content script ---
       case 'kalam:start': {
         await rememberCaller(sender, msg.id);
-        await ensureOffscreen();
-        toOffscreen({
-          type: 'kalam:offscreen-start',
-          config: await getEffectiveConfig(),
-          id: msg.id,
+        chainDictationOp(async () => {
+          await ensureOffscreen();
+          await toOffscreen({
+            type: 'kalam:offscreen-start',
+            config: await getEffectiveConfig(),
+            id: msg.id,
+          });
         });
         break;
       }
       case 'kalam:stop':
-        toOffscreen({ type: 'kalam:offscreen-stop', id: msg.id });
+        chainDictationOp(() => toOffscreen({ type: 'kalam:offscreen-stop', id: msg.id }));
         break;
       case 'kalam:cancel':
-        toOffscreen({ type: 'kalam:offscreen-cancel', id: msg.id });
+        chainDictationOp(() => toOffscreen({ type: 'kalam:offscreen-cancel', id: msg.id }));
         break;
 
       // From the popup: download/prepare a model now (msg.model overrides the
