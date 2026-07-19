@@ -70,6 +70,9 @@ function enqueue(fn) {
 const warmed = new Set();
 // Model ids that have produced non-empty text at least once this session.
 const succeeded = new Set();
+// Set once Parakeet's WebGPU inference proves broken on this hardware; the
+// q8 WASM path is the Node-verified reliable fallback.
+let parakeetForceWasm = false;
 
 async function detectHardware() {
   try {
@@ -105,7 +108,8 @@ function buildAttempts(config, hw) {
       return gpu ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
     case 'parakeet':
       // CTC decodes fast even on CPU, so its own WASM build is a fine fallback.
-      // fp16 GPU only on hardware with shader-f16.
+      // fp16 GPU only on hardware with shader-f16, and only until it misbehaves.
+      if (parakeetForceWasm) return [parakeetWasm];
       return gpu && hw.f16 ? [parakeetGpu, parakeetWasm] : [parakeetWasm];
     case 'cohere':
       // 2B params — only viable on GPU; fall back to whisper rather than
@@ -479,17 +483,48 @@ self.onmessage = async (e) => {
       // Measure pure inference time, excluding time spent queued behind the
       // one-time warm-up run.
       let t0 = performance.now();
-      let text;
-      if (!isWhisper && audioSec > 30) {
-        text = await transcribeChunked(p, m.audio, options);
-      } else {
-        const output = await enqueue(() => {
-          t0 = performance.now();
-          return p(m.audio, options);
-        });
-        text = (output.text || '').trim();
+      let text = '';
+      let inferErr = null;
+      try {
+        if (!isWhisper && audioSec > 30) {
+          text = await transcribeChunked(p, m.audio, options);
+        } else {
+          const output = await enqueue(() => {
+            t0 = performance.now();
+            return p(m.audio, options);
+          });
+          text = (output.text || '').trim();
+        }
+      } catch (err) {
+        inferErr = err;
       }
       let ms = Math.round(performance.now() - t0);
+
+      // Parakeet fp16 can load on WebGPU yet still produce empty output or
+      // inference errors on some GPUs. The q8 WASM path is verified good —
+      // switch to it (sticky for the session) and retry the same audio.
+      if (
+        (inferErr || !text) &&
+        audioSec >= 1 &&
+        currentModelId === MODELS.parakeet &&
+        currentDevice === 'webgpu'
+      ) {
+        console.warn('[Kalam] Parakeet WebGPU inference failed, retrying on WASM:', inferErr);
+        self.postMessage({ type: 'info', text: 'Parakeet struggled on GPU — switching to CPU…' });
+        parakeetForceWasm = true;
+        asr = null;
+        currentKey = null;
+        const p2 = await getPipeline(m.config);
+        const retry = await enqueue(() => {
+          t0 = performance.now();
+          return p2(m.audio, options);
+        });
+        text = (retry.text || '').trim();
+        ms = Math.round(performance.now() - t0);
+        inferErr = null;
+      } else if (inferErr) {
+        throw inferErr;
+      }
 
       // Cohere's decoder can go stale after a generation: real audio starts
       // returning empty from the second call on. If an engine that already
