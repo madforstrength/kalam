@@ -31,10 +31,8 @@ const MODEL_META = [
     key: 'parakeet',
     id: 'onnx-community/parakeet-ctc-0.6b-ONNX',
     name: 'Parakeet 0.6B',
-    desc: 'Disabled — broken upstream (transformers.js#1726)',
+    desc: 'Fastest · English only · cannot hallucinate',
     size: '0.6–1.2 GB',
-    unavailable: true,
-    hiddenUnlessCached: true,
   },
   {
     key: 'turbo',

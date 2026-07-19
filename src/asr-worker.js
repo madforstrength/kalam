@@ -456,24 +456,23 @@ self.onmessage = async (e) => {
           options.chunk_length_s = 30;
           options.stride_length_s = 5;
         }
-      } else {
+      } else if (currentModelId === MODELS.cohere) {
         // Seq2seq generation otherwise defaults to a ~20-token budget,
-        // which truncates dictation to a single sentence.
+        // which truncates dictation to a single sentence. (Parakeet is CTC —
+        // no generation options apply.)
         options.max_new_tokens = 1024;
-        if (currentModelId === MODELS.cohere) {
-          const lang = m.config.language;
-          if (lang && lang !== 'auto' && COHERE_LANGS.has(lang)) {
-            options.language = lang;
-          } else if (!warnedCohereLang) {
-            warnedCohereLang = true;
-            self.postMessage({
-              type: 'info',
-              text:
-                lang && lang !== 'auto'
-                  ? 'Cohere doesn’t support this language — transcribing as English. Use Whisper for it.'
-                  : 'Cohere can’t auto-detect language — defaulting to English. Pick a language in the popup.',
-            });
-          }
+        const lang = m.config.language;
+        if (lang && lang !== 'auto' && COHERE_LANGS.has(lang)) {
+          options.language = lang;
+        } else if (!warnedCohereLang) {
+          warnedCohereLang = true;
+          self.postMessage({
+            type: 'info',
+            text:
+              lang && lang !== 'auto'
+                ? 'Cohere doesn’t support this language — transcribing as English. Use Whisper for it.'
+                : 'Cohere can’t auto-detect language — defaulting to English. Pick a language in the popup.',
+          });
         }
       }
 

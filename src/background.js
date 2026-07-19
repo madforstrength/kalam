@@ -79,9 +79,6 @@ async function getEffectiveConfig() {
     autoPrefersBase: false,
   });
   const config = { model: items.model, language: items.language, cleanup: items.cleanup };
-  // Parakeet is disabled (decoding broken in Transformers.js 4.2); rescue
-  // any stale selection.
-  if (config.model === 'parakeet') config.model = 'auto';
   if (config.model === 'auto' && items.autoPrefersBase) {
     config.model = 'base';
   }
