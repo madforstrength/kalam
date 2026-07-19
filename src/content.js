@@ -12,6 +12,23 @@
   let targetDesc = null; // {tag, id, name} — to re-find the field if the page re-renders it
   let lastEditable = null;
   let holdStartedAt = 0;
+  let dictationId = null; // ties start/stop/transcript together end to end
+  let activeTrigger = null; // 'hotkey' | 'f9' — which key combo started the hold
+  let transcribeTimer = null;
+  let overlayToken = null; // authenticates cross-frame overlay messages
+
+  function newDictationId() {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  try {
+    chrome.runtime.sendMessage({ type: 'kalam:get-token' }).then(
+      (r) => {
+        overlayToken = r?.token || null;
+      },
+      () => {}
+    );
+  } catch {}
 
   const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password']);
 
@@ -81,8 +98,10 @@
         : null;
       state = 'listening';
       holdStartedAt = Date.now();
+      dictationId = newDictationId();
+      activeTrigger = e.code === 'F9' && hotkey !== 'f9' ? 'f9' : 'hotkey';
       showOverlay('listening');
-      if (!send({ type: 'kalam:start' })) {
+      if (!send({ type: 'kalam:start', id: dictationId })) {
         state = 'idle';
         showOverlay('error', 'Kalam was updated — refresh this page to dictate here.');
         setTimeout(hideOverlay, 4000);
@@ -90,25 +109,47 @@
   }
   window.addEventListener('keydown', onKeyDown, true);
 
+  // Which keyup codes end the hold — depends on what started it, so
+  // releasing unrelated keys never truncates a dictation.
+  function releaseCodesForActiveHold() {
+    if (activeTrigger === 'f9') return ['F9'];
+    switch (hotkey) {
+      case 'f8':
+        return ['F8'];
+      case 'f9':
+        return ['F9'];
+      case 'rctrl':
+        return ['ControlRight'];
+      case 'ctrl+shift+space':
+        return ['Space', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight'];
+      default: // ctrl+space
+        return ['Space', 'ControlLeft', 'ControlRight'];
+    }
+  }
+
+  function armTranscribeWatchdog() {
+    clearTimeout(transcribeTimer);
+    transcribeTimer = setTimeout(() => {
+      if (state === 'transcribing') {
+        state = 'idle';
+        showOverlay('error', 'Transcription timed out — try again.');
+        setTimeout(hideOverlay, 4000);
+      }
+    }, 60000);
+  }
+
   function onKeyUp(e) {
       if (state !== 'listening') return;
-      const released =
-        e.code === 'Space' ||
-        e.code === 'F9' ||
-        e.code === 'F8' ||
-        e.code === 'ControlLeft' ||
-        e.code === 'ControlRight' ||
-        e.code === 'ShiftLeft' ||
-        e.code === 'ShiftRight';
-      if (!released) return;
+      if (!releaseCodesForActiveHold().includes(e.code)) return;
 
       if (Date.now() - holdStartedAt < MIN_HOLD_MS) {
         cancel();
         return;
       }
       state = 'transcribing';
-      send({ type: 'kalam:stop' });
+      send({ type: 'kalam:stop', id: dictationId });
       showOverlay('transcribing');
+      armTranscribeWatchdog();
   }
   window.addEventListener('keyup', onKeyUp, true);
 
@@ -118,7 +159,7 @@
 
   function cancel() {
     state = 'idle';
-    send({ type: 'kalam:cancel' });
+    send({ type: 'kalam:cancel', id: dictationId });
     hideOverlay();
   }
 
@@ -155,6 +196,7 @@
       return;
     }
     if (msg.type === 'kalam:transcript') {
+      clearTimeout(transcribeTimer);
       if (msg.error) {
         showOverlay('error', errorText(msg.error));
         setTimeout(hideOverlay, 4000);
@@ -167,6 +209,7 @@
       state = 'idle';
       target = null;
     } else if (msg.type === 'kalam:status') {
+      if (state === 'transcribing') armTranscribeWatchdog(); // progress = still alive
       if (msg.status === 'download') {
         const pct = msg.progress != null ? `${Math.round(msg.progress)}%` : '…';
         const mb =
@@ -176,6 +219,10 @@
         showOverlay('download', `Loading speech model ${pct}${mb}`);
       } else if (msg.status === 'info') {
         showOverlay('download', msg.text);
+      } else if (msg.status === 'ready' || msg.status === 'cleaner-ready') {
+        // Model finished preparing; if no dictation is pending here, the
+        // pill has nothing more to say.
+        if (state === 'idle') hideOverlay();
       }
     }
   });
@@ -343,6 +390,10 @@
     window.addEventListener('message', (e) => {
       const d = e.data && e.data.__kalamOverlay;
       if (!d) return;
+      // Authenticate: only Kalam's own content scripts know the session
+      // token (fetched from extension storage, unreadable by pages). This
+      // blocks page/iframe scripts from spoofing the trusted pill.
+      if (!overlayToken || d.token !== overlayToken) return;
       if (d.action === 'show') showOverlayLocal(String(d.kind || ''), d.message ? String(d.message) : undefined);
       else if (d.action === 'hide') hideOverlayLocal();
     });
@@ -352,7 +403,7 @@
     if (!isTop) {
       try {
         window.top.postMessage(
-          { __kalamOverlay: { action: 'show', kind, message: message ?? null } },
+          { __kalamOverlay: { action: 'show', kind, message: message ?? null, token: overlayToken } },
           '*'
         );
         return;
@@ -364,7 +415,7 @@
   function hideOverlay() {
     if (!isTop) {
       try {
-        window.top.postMessage({ __kalamOverlay: { action: 'hide' } }, '*');
+        window.top.postMessage({ __kalamOverlay: { action: 'hide', token: overlayToken } }, '*');
         return;
       } catch {}
     }

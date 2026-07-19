@@ -13,6 +13,10 @@ let micLabel = 'unknown microphone';
 // old audio into the next dictation.
 let recSeq = 0;
 const MAX_RECORDING_MS = 120000;
+// Dictation-id bookkeeping: a stop/cancel that arrives BEFORE its start
+// (message races) is remembered so the late start never begins recording.
+let currentId = null;
+const finishedIds = new Set();
 
 // chrome.storage is unavailable in offscreen documents — the background
 // worker reads settings and sends them with each start message.
@@ -57,10 +61,11 @@ worker.onmessage = (e) => {
         audioSec: m.audioSec,
         device: m.device,
         model: m.model,
+        id: m.id,
       });
       break;
     case 'error':
-      send({ type: 'kalam:transcript', error: m.error });
+      send({ type: 'kalam:transcript', error: m.error, id: m.id });
       break;
   }
 };
@@ -73,10 +78,16 @@ worker.onerror = (e) => {
 // Extension -> offscreen
 // ---------------------------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.type === 'kalam:offscreen-start') start(msg.config);
-  else if (msg.type === 'kalam:offscreen-stop') stop(false);
-  else if (msg.type === 'kalam:offscreen-cancel') stop(true);
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('kalam:offscreen')) {
+    return;
+  }
+  // ACK so the background can distinguish "offscreen received it" from
+  // "some other extension page (popup) happened to be listening".
+  sendResponse({ ok: true });
+  if (msg.type === 'kalam:offscreen-start') start(msg.config, msg.id);
+  else if (msg.type === 'kalam:offscreen-stop') stop(false, msg.id);
+  else if (msg.type === 'kalam:offscreen-cancel') stop(true, msg.id);
   else if (msg.type === 'kalam:offscreen-preload') {
     if (msg.config) config = msg.config;
     worker.postMessage({ type: 'preload', config });
@@ -85,8 +96,16 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
-async function start(newConfig) {
+async function start(newConfig, dictId) {
   if (newConfig) config = newConfig;
+
+  // The stop/cancel for this dictation already arrived (message race) —
+  // never start a recording nobody will stop.
+  if (dictId && finishedIds.has(dictId)) {
+    finishedIds.delete(dictId);
+    return;
+  }
+  currentId = dictId || null;
 
   // A previous recording still live means a stop got lost — discard it and
   // start fresh rather than silently accumulating audio.
@@ -111,9 +130,9 @@ async function start(newConfig) {
     });
   } catch (err) {
     if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
-      send({ type: 'kalam:mic-denied' });
+      send({ type: 'kalam:mic-denied', id: dictId });
     } else {
-      send({ type: 'kalam:transcript', error: `Microphone error: ${err.message}` });
+      send({ type: 'kalam:transcript', error: `Microphone error: ${err.message}`, id: dictId });
     }
     return;
   }
@@ -131,7 +150,7 @@ async function start(newConfig) {
   rec.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) parts.push(e.data);
   };
-  rec.onstop = () => handleStop(myId, rec, parts);
+  rec.onstop = () => handleStop(myId, rec, parts, dictId);
   recorder = rec;
   rec.start();
 
@@ -150,11 +169,21 @@ async function start(newConfig) {
   worker.postMessage({ type: 'preload', config });
 }
 
-function stop(asCancel) {
+function stop(asCancel, dictId) {
+  // Stop for a dictation whose start hasn't been processed yet: remember it
+  // so the late start is discarded instead of recording unattended.
+  if (dictId && dictId !== currentId) {
+    finishedIds.add(dictId);
+    if (finishedIds.size > 64) finishedIds.clear();
+    return;
+  }
   cancelled = asCancel;
   if (recorder && recorder.state === 'recording') {
     recorder.stop();
-  } else if (stream) {
+  } else {
+    // Start may still be awaiting getUserMedia — invalidate it so the
+    // recording never begins, and drop any half-acquired stream.
+    recSeq++;
     releaseMic();
   }
 }
@@ -166,7 +195,7 @@ function releaseMic() {
   }
 }
 
-async function handleStop(myId, rec, parts) {
+async function handleStop(myId, rec, parts, dictId) {
   if (myId !== recSeq) return; // stale recorder — a newer dictation owns the mic
   // Release the mic immediately so Chrome's recording indicator disappears
   // the moment the user lets go of the key.
@@ -181,7 +210,7 @@ async function handleStop(myId, rec, parts) {
     const audio = await decodeTo16kMono(blob);
 
     if (audio.length < 16000 * 0.35) {
-      send({ type: 'kalam:transcript', text: '' });
+      send({ type: 'kalam:transcript', text: '', id: dictId });
       return;
     }
 
@@ -197,13 +226,14 @@ async function handleStop(myId, rec, parts) {
       send({
         type: 'kalam:transcript',
         error: `Only silence was captured from "${micLabel}". Check your Windows input device and microphone volume.`,
+        id: dictId,
       });
       return;
     }
 
-    worker.postMessage({ type: 'transcribe', audio, config }, [audio.buffer]);
+    worker.postMessage({ type: 'transcribe', audio, config, id: dictId }, [audio.buffer]);
   } catch (err) {
-    send({ type: 'kalam:transcript', error: `Audio decode failed: ${err.message}` });
+    send({ type: 'kalam:transcript', error: `Audio decode failed: ${err.message}`, id: dictId });
   }
 }
 

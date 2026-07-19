@@ -1,8 +1,9 @@
 // Kalam service worker: routes messages between content scripts, the
 // offscreen document (mic capture + inference), and the popup.
 //
-// The requesting tab/frame is kept in chrome.storage.session because the
-// service worker can be killed and restarted between start and transcript.
+// Callers are tracked per dictation id in chrome.storage.session (the
+// service worker can be killed and restarted between start and transcript,
+// and multiple tabs can have dictations in flight).
 
 const OFFSCREEN_URL = 'offscreen.html';
 
@@ -28,47 +29,82 @@ async function ensureOffscreen() {
   await creating;
 }
 
-async function rememberCaller(sender) {
-  await chrome.storage.session.set({
-    callerTabId: sender.tab?.id ?? null,
-    callerFrameId: sender.frameId ?? null,
-  });
+// --- Per-dictation caller registry -----------------------------------------
+
+async function rememberCaller(sender, id) {
+  if (!id) return;
+  const { callers = {} } = await chrome.storage.session.get('callers');
+  callers[id] = { tabId: sender.tab?.id ?? null, frameId: sender.frameId ?? null };
+  const keys = Object.keys(callers);
+  while (keys.length > 8) delete callers[keys.shift()];
+  await chrome.storage.session.set({ callers });
 }
 
-async function forwardToCaller(msg) {
-  const { callerTabId, callerFrameId } = await chrome.storage.session.get([
-    'callerTabId',
-    'callerFrameId',
-  ]);
-  if (callerTabId == null) return;
-  const opts = callerFrameId != null ? { frameId: callerFrameId } : {};
+async function takeCaller(id) {
+  const { callers = {} } = await chrome.storage.session.get('callers');
+  if (id && callers[id]) {
+    const c = callers[id];
+    delete callers[id];
+    await chrome.storage.session.set({ callers });
+    return c;
+  }
+  return null;
+}
+
+async function latestCaller() {
+  const { callers = {} } = await chrome.storage.session.get('callers');
+  const keys = Object.keys(callers);
+  return keys.length ? callers[keys[keys.length - 1]] : null;
+}
+
+async function hasCallers() {
+  const { callers = {} } = await chrome.storage.session.get('callers');
+  return Object.keys(callers).length > 0;
+}
+
+async function forwardTo(caller, msg) {
+  if (!caller || caller.tabId == null) return;
+  const opts = caller.frameId != null ? { frameId: caller.frameId } : {};
   try {
-    await chrome.tabs.sendMessage(callerTabId, msg, opts);
+    await chrome.tabs.sendMessage(caller.tabId, msg, opts);
   } catch {
     // Tab or frame is gone; nothing to do.
   }
 }
 
+// --- Offscreen delivery with real ACK ---------------------------------------
+// The offscreen listener responds {ok:true} to kalam:offscreen-* messages.
+// A resolved sendMessage WITHOUT that ack means some other extension page
+// (e.g. the popup) received it but the offscreen listener isn't up yet.
+
 async function toOffscreen(msg, attempt = 0) {
   try {
-    await chrome.runtime.sendMessage(msg);
-  } catch {
-    // The offscreen document may still be booting; retry briefly.
-    if (attempt < 3) {
-      await new Promise((r) => setTimeout(r, 150));
-      return toOffscreen(msg, attempt + 1);
-    }
+    const resp = await chrome.runtime.sendMessage(msg);
+    if (resp && resp.ok) return;
+  } catch {}
+  if (attempt < 10) {
+    await new Promise((r) => setTimeout(r, 150));
+    return toOffscreen(msg, attempt + 1);
   }
+  console.warn('[Kalam] offscreen never acked', msg.type);
 }
 
-// Offscreen documents can't use chrome.storage, so settings are read here
-// and passed along with the start message.
+// --- Overlay bridge token ----------------------------------------------------
+// Content scripts authenticate cross-frame overlay postMessages with a
+// session token pages cannot read.
+
+async function ensureOverlayToken() {
+  const { overlayToken } = await chrome.storage.session.get('overlayToken');
+  if (overlayToken) return overlayToken;
+  const token = crypto.randomUUID();
+  await chrome.storage.session.set({ overlayToken: token });
+  return token;
+}
+
+// --- Settings ----------------------------------------------------------------
+
 const SETTINGS_DEFAULTS = { model: 'auto', language: 'auto', cleanup: 'off' };
 
-// Auto mode learns from measured performance: once turbo measures far slower
-// than real time on this machine, Auto sticks with base (a sticky flag, not
-// a last-run check — otherwise the choice oscillates and the worker reloads
-// a different model on every dictation).
 function isTooSlow(perf) {
   return perf.ms > Math.max(4000, 2500 * (perf.audioSec || 0));
 }
@@ -80,7 +116,14 @@ async function getEffectiveConfig() {
   });
   const config = { model: items.model, language: items.language, cleanup: items.cleanup };
   if (config.model === 'auto' && items.autoPrefersBase) {
-    config.model = 'base';
+    // Give turbo one fresh chance per browser session — a single slow run
+    // (busy GPU, battery throttle) shouldn't demote Auto forever.
+    const { turboRetried } = await chrome.storage.session.get({ turboRetried: false });
+    if (turboRetried) {
+      config.model = 'base';
+    } else {
+      await chrome.storage.session.set({ turboRetried: true });
+    }
   }
   return config;
 }
@@ -88,6 +131,7 @@ async function getEffectiveConfig() {
 // Content scripts are only auto-injected into pages loaded after install.
 // Inject into all existing tabs so dictation works immediately.
 chrome.runtime.onInstalled.addListener(async () => {
+  await ensureOverlayToken();
   const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
   for (const tab of tabs) {
     chrome.scripting
@@ -99,22 +143,32 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, sender) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'kalam:get-token') {
+    ensureOverlayToken().then((token) => sendResponse({ token }));
+    return true; // async response
+  }
+
   (async () => {
     switch (msg.type) {
       // --- from content script ---
       case 'kalam:start': {
-        await rememberCaller(sender);
+        await rememberCaller(sender, msg.id);
         await ensureOffscreen();
-        toOffscreen({ type: 'kalam:offscreen-start', config: await getEffectiveConfig() });
+        toOffscreen({
+          type: 'kalam:offscreen-start',
+          config: await getEffectiveConfig(),
+          id: msg.id,
+        });
         break;
       }
       case 'kalam:stop':
-        toOffscreen({ type: 'kalam:offscreen-stop' });
+        toOffscreen({ type: 'kalam:offscreen-stop', id: msg.id });
         break;
       case 'kalam:cancel':
-        toOffscreen({ type: 'kalam:offscreen-cancel' });
+        toOffscreen({ type: 'kalam:offscreen-cancel', id: msg.id });
         break;
+
       // From the popup: download/prepare a model now (msg.model overrides the
       // configured one; 'gemma' targets the cleanup model).
       case 'kalam:preload': {
@@ -147,11 +201,14 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
             },
           });
         }
-        await forwardToCaller(msg);
+        // Only paint page overlays while a dictation is actually pending —
+        // popup-initiated downloads shouldn't spam the last-dictated tab.
+        if (await hasCallers()) {
+          await forwardTo(await latestCaller(), msg);
+        }
         break;
-      case 'kalam:transcript':
-        // Popup (if open) receives these directly via the runtime broadcast;
-        // content scripts only via tabs.sendMessage.
+
+      case 'kalam:transcript': {
         if (msg.error) {
           chrome.storage.session.set({ lastError: msg.error });
         } else if (msg.ms != null) {
@@ -186,13 +243,25 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
           }
           chrome.storage.session.remove('lastError');
         }
-        await forwardToCaller(msg);
+        const caller = (await takeCaller(msg.id)) || (await latestCaller());
+        await forwardTo(caller, msg);
         break;
-      case 'kalam:mic-denied':
+      }
+
+      case 'kalam:mic-denied': {
         chrome.storage.local.set({ micGranted: false });
-        await forwardToCaller({ type: 'kalam:transcript', error: 'mic-denied' });
-        chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
+        const caller = (await takeCaller(msg.id)) || (await latestCaller());
+        await forwardTo(caller, { type: 'kalam:transcript', error: 'mic-denied', id: msg.id });
+        // Focus an existing permission tab instead of stacking duplicates.
+        const url = chrome.runtime.getURL('permission.html');
+        const existing = await chrome.tabs.query({ url });
+        if (existing.length && existing[0].id != null) {
+          chrome.tabs.update(existing[0].id, { active: true });
+        } else {
+          chrome.tabs.create({ url });
+        }
         break;
+      }
     }
   })();
   return false;

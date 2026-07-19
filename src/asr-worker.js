@@ -351,7 +351,12 @@ async function handleParakeetGpuMiss(m, options, s) {
         return { ...r, inferErr: null };
       }
     } catch (err) {
+      // The CPU retry itself failed (e.g. model download offline) — surface
+      // the real error instead of reporting "heard nothing".
       console.warn('[Kalam] Parakeet WASM verification retry failed:', err);
+      parakeetForceWasm = false;
+      dropPipeline();
+      return { ...s, inferErr: err };
     }
     // CPU heard nothing either — genuine silence. Restore GPU preference.
     parakeetForceWasm = false;
@@ -385,6 +390,38 @@ becomes:
 1. Bilal
 2. John
 3. Smith"`;
+
+// Deterministic spoken-punctuation conversion — used ONLY as a degraded
+// substitute when the user enabled Gemma polish but Gemma cannot run on
+// this hardware (no WebGPU / failed to load). LLM handling is preferred.
+const VOICE_COMMANDS = [
+  [/\bnew paragraph\b/gi, '\n\n'],
+  [/\bnew ?line\b/gi, '\n'],
+  [/\bfull stop\b/gi, '.'],
+  [/\bperiod\b/gi, '.'],
+  [/\bcomma\b/gi, ','],
+  [/\bquestion mark\b/gi, '?'],
+  [/\bexclamation (?:mark|point)\b/gi, '!'],
+  [/\bsemicolon\b/gi, ';'],
+  [/\bcolon\b/gi, ':'],
+  [/\bapostrophe\b/gi, "'"],
+  [/\bhyphen\b/gi, '-'],
+  [/فاصلة منقوطة/g, '؛'],
+  [/فاصلة/g, '،'],
+  [/نقطة/g, '.'],
+  [/سطر جديد/g, '\n'],
+  [/فقرة جديدة/g, '\n\n'],
+  [/علامة استفهام/g, '؟'],
+];
+
+function applyVoiceCommands(text) {
+  let out = text;
+  for (const [re, sym] of VOICE_COMMANDS) out = out.replace(re, sym);
+  out = out.replace(/([.,!?;:،؟'-])\s*[.,]+/g, '$1');
+  out = out.replace(/\s+([.,!?;:،؟])/g, '$1');
+  out = out.replace(/[ \t]*\n[ \t]*/g, '\n');
+  return out.trim();
+}
 
 async function getGemma() {
   if (gemma) return gemma;
@@ -526,7 +563,7 @@ self.onmessage = async (e) => {
       // 28s windows (the model caps audio at 30s per call).
       const g = await getGemma();
       if (!g) {
-        self.postMessage({ type: 'error', error: 'Gemma 4 needs a GPU and failed to load.' });
+        self.postMessage({ type: 'error', error: 'Gemma 4 needs a GPU and failed to load.', id: m.id });
         return;
       }
       const audioSec = m.audio.length / 16000;
@@ -553,6 +590,7 @@ self.onmessage = async (e) => {
         audioSec: Math.round(audioSec * 10) / 10,
         device: 'webgpu',
         model: CLEANER_MODEL,
+        id: m.id,
       });
     } else if (m.type === 'transcribe') {
       const got = await getPipeline(m.config);
@@ -630,9 +668,16 @@ self.onmessage = async (e) => {
 
       if (text) succeeded.add(`${modelId}|${device}`);
 
-      if (text && m.config.cleanup === 'on' && !gemmaBroken) {
-        self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
-        text = await cleanupText(text);
+      if (text && m.config.cleanup === 'on') {
+        if (!gemmaBroken) {
+          self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
+          text = await cleanupText(text);
+        }
+        if (gemmaBroken) {
+          // Polish was requested but Gemma can't run on this hardware —
+          // degrade gracefully to deterministic spoken-punctuation.
+          text = applyVoiceCommands(text);
+        }
       }
 
       self.postMessage({
@@ -642,9 +687,10 @@ self.onmessage = async (e) => {
         audioSec: Math.round(audioSec * 10) / 10,
         device,
         model: modelId,
+        id: m.id,
       });
     }
   } catch (err) {
-    self.postMessage({ type: 'error', error: String(err?.message || err) });
+    self.postMessage({ type: 'error', error: String(err?.message || err), id: m?.id });
   }
 };
