@@ -4,11 +4,11 @@
 //   - whisper turbo / base  — multilingual (~100 languages)
 //   - parakeet (CTC 0.6B)   — English only, fastest, hallucination-free
 //   - cohere transcribe     — 14 languages, top accuracy, heavy
-// Optional cleanup stage: Gemma 4 E2B polishes the transcript (punctuation,
-// casing, spoken self-corrections).
+//   - gemma 4 E2B           — experimental multimodal STT + transcript polish
 //
-// Every load walks a fallback chain so a dictation always produces a
-// transcript or a visible error — never a silent hang.
+// Every load walks a fallback chain, and failed/empty inferences retry
+// through a shared rebuild-and-retry path — a dictation always produces a
+// transcript or a visible error, never a silent hang.
 
 import {
   pipeline,
@@ -44,21 +44,25 @@ const COHERE_LANGS = new Set([
 ]);
 let warnedCohereLang = false;
 
-let asr = null;
-let loading = null;
-let currentKey = null; // config key ('auto' | 'turbo' | ...) the pipeline was built for
-let currentModelId = null; // actual model id that loaded
-let currentDevice = null;
-
-let gemma = null; // { processor, model } — serves both STT and cleanup
-let gemmaLoading = null;
-let gemmaBroken = false;
-
 const LANG_NAMES = {
   en: 'English', ar: 'Arabic', ur: 'Urdu', hi: 'Hindi', es: 'Spanish',
   fr: 'French', de: 'German', pt: 'Portuguese', zh: 'Chinese', ja: 'Japanese',
   tr: 'Turkish', ru: 'Russian',
 };
+
+// ---------------------------------------------------------------------------
+// Shared state
+// ---------------------------------------------------------------------------
+
+let asr = null; // active ASR pipeline
+let asrMeta = null; // { modelId, device } for the active pipeline
+let currentKey = null; // config key ('auto' | 'turbo' | ...) asr was built for
+let loading = null; // in-flight load promise
+let loadingKey = null; // config key the in-flight load is for
+
+let gemma = null; // { processor, model } — serves both STT and cleanup
+let gemmaLoading = null;
+let gemmaBroken = false;
 
 // Serialize inferences (warm-up and real requests share ORT sessions).
 let inferenceQueue = Promise.resolve();
@@ -67,12 +71,15 @@ function enqueue(fn) {
   inferenceQueue = run.catch(() => {});
   return run;
 }
-const warmed = new Set();
-// Model ids that have produced non-empty text at least once this session.
-const succeeded = new Set();
-// Set once Parakeet's WebGPU inference proves broken on this hardware; the
-// q8 WASM path is the Node-verified reliable fallback.
+
+const warmed = new Set(); // `${modelId}:${device}` that already ran once
+const succeeded = new Set(); // `${modelId}|${device}` that produced real text
+
+// Parakeet fp16 can load on WebGPU yet fail at inference on some GPUs.
+// First hard failure: one-off CPU retry, GPU gets another chance next time.
+// Second: sticky CPU for the session.
 let parakeetForceWasm = false;
+let parakeetGpuFailures = 0;
 
 async function detectHardware() {
   try {
@@ -107,8 +114,6 @@ function buildAttempts(config, hw) {
     case 'turbo':
       return gpu ? [turboGpu, turboWasm, baseWasm] : [turboWasm, baseWasm];
     case 'parakeet':
-      // CTC decodes fast even on CPU, so its own WASM build is a fine fallback.
-      // fp16 GPU only on hardware with shader-f16, and only until it misbehaves.
       if (parakeetForceWasm) return [parakeetWasm];
       return gpu && hw.f16 ? [parakeetGpu, parakeetWasm] : [parakeetWasm];
     case 'cohere':
@@ -181,13 +186,30 @@ function shortName(id) {
   if (id.includes('whisper')) return 'Whisper Base';
   if (id.includes('parakeet')) return 'Parakeet';
   if (id.includes('cohere')) return 'Cohere Transcribe';
+  if (id.includes('gemma')) return 'Gemma 4';
   return id;
 }
 
-async function getPipeline(config) {
-  if (asr && currentKey === keyFor(config)) return asr;
-  if (loading) return loading;
+function dropPipeline() {
+  asr = null;
+  asrMeta = null;
+  currentKey = null;
+}
 
+// Resolves to { p, modelId, device }. Never hands back an in-flight load for
+// a DIFFERENT config — waits for it to settle and re-evaluates instead.
+async function getPipeline(config) {
+  const key = keyFor(config);
+  if (asr && currentKey === key) return { p: asr, ...asrMeta };
+  if (loading) {
+    if (loadingKey === key) return loading;
+    try {
+      await loading;
+    } catch {}
+    return getPipeline(config);
+  }
+
+  loadingKey = key;
   loading = (async () => {
     const hw = await detectHardware();
     const attempts = buildAttempts(config, hw);
@@ -202,11 +224,10 @@ async function getPipeline(config) {
           progress_callback: makeProgressReporter(a.id),
         });
         asr = p;
-        currentKey = keyFor(config);
-        currentModelId = a.id;
-        currentDevice = a.device;
+        asrMeta = { modelId: a.id, device: a.device };
+        currentKey = key;
         self.postMessage({ type: 'ready', device: a.device, model: a.id });
-        return p;
+        return { p, modelId: a.id, device: a.device };
       } catch (err) {
         lastErr = err;
         console.warn(`[Kalam] ${a.id} on ${a.device} failed:`, err);
@@ -226,11 +247,121 @@ async function getPipeline(config) {
     return await loading;
   } finally {
     loading = null;
+    loadingKey = null;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Gemma 4 cleanup stage (opt-in)
+// Inference helpers (shared by the normal path and every retry path)
+// ---------------------------------------------------------------------------
+
+// Engines without built-in long-form support (Cohere, Parakeet) get manual
+// chunking: ~28s windows with 1s overlap, transcribed sequentially and joined.
+async function transcribeChunked(p, audio, options) {
+  const CHUNK = 16000 * 28;
+  const STEP = CHUNK - 16000;
+  const parts = [];
+  const total = audio.length > CHUNK ? Math.ceil((audio.length - CHUNK) / STEP) + 1 : 1;
+  let n = 0;
+  for (let s = 0; s < audio.length; s += STEP) {
+    n++;
+    if (total > 1) {
+      self.postMessage({ type: 'info', text: `Transcribing… part ${n}/${total}` });
+    }
+    const piece = audio.slice(s, s + CHUNK);
+    const out = await enqueue(() => p(piece, options));
+    const t = (out.text || '').trim();
+    if (t) parts.push(t);
+    if (s + CHUNK >= audio.length) break;
+  }
+  return parts.join(' ');
+}
+
+// One full transcription with correct long-form handling for the engine
+// type. Returns { text, ms } where ms is pure inference time (excludes time
+// queued behind a warm-up run).
+async function runInference(p, audio, options, isWhisper) {
+  const audioSec = audio.length / 16000;
+  if (!isWhisper && audioSec > 30) {
+    const t0 = performance.now();
+    const text = await transcribeChunked(p, audio, options);
+    return { text, ms: Math.round(performance.now() - t0) };
+  }
+  let t0 = 0;
+  const out = await enqueue(() => {
+    t0 = performance.now();
+    return p(audio, options);
+  });
+  return { text: (out.text || '').trim(), ms: Math.round(performance.now() - t0) };
+}
+
+// Rebuild the pipeline for `config` (honoring current force flags) and run
+// the same audio through the full inference path, chunking included.
+async function rebuildAndRetry(config, audio, options, isWhisper) {
+  dropPipeline();
+  const got = await getPipeline(config);
+  const r = await runInference(got.p, audio, options, isWhisper);
+  warmed.add(`${got.modelId}:${got.device}`);
+  return { text: r.text, ms: r.ms, modelId: got.modelId, device: got.device };
+}
+
+// Parakeet-on-WebGPU produced an error or empty text. Decide whether to
+// retry on CPU, and whether the CPU preference should stick.
+async function handleParakeetGpuMiss(m, options, s) {
+  const gpuKey = `${MODELS.parakeet}|webgpu`;
+
+  if (s.inferErr) {
+    console.warn('[Kalam] Parakeet WebGPU inference failed:', s.inferErr);
+    parakeetGpuFailures++;
+    const sticky = parakeetGpuFailures >= 2;
+    self.postMessage({
+      type: 'info',
+      text: sticky
+        ? 'Parakeet failed on GPU again — using CPU for the rest of this session.'
+        : 'Parakeet failed on GPU — retrying on CPU…',
+    });
+    parakeetForceWasm = true;
+    try {
+      const r = await rebuildAndRetry(m.config, m.audio, options, false);
+      if (!sticky) {
+        // Transient failure (e.g. device lost after suspend): give the GPU
+        // another chance on the next dictation.
+        parakeetForceWasm = false;
+        dropPipeline();
+      }
+      return { ...r, inferErr: null };
+    } catch (err) {
+      parakeetForceWasm = sticky;
+      return { ...s, inferErr: err };
+    }
+  }
+
+  // Empty text without an error can simply be silence. Only suspect the GPU
+  // if it has never produced text this session — and believe it only if the
+  // CPU actually hears something in the same audio.
+  if (!s.text && s.audioSec >= 1 && !succeeded.has(gpuKey)) {
+    parakeetForceWasm = true;
+    try {
+      const r = await rebuildAndRetry(m.config, m.audio, options, false);
+      if (r.text) {
+        self.postMessage({
+          type: 'info',
+          text: 'Parakeet produced nothing on GPU — using CPU for this session.',
+        });
+        return { ...r, inferErr: null };
+      }
+    } catch (err) {
+      console.warn('[Kalam] Parakeet WASM verification retry failed:', err);
+    }
+    // CPU heard nothing either — genuine silence. Restore GPU preference.
+    parakeetForceWasm = false;
+    dropPipeline();
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// Gemma 4 (shared STT + cleanup instance)
 // ---------------------------------------------------------------------------
 
 const CLEANUP_SYSTEM_PROMPT = `You clean up dictation transcripts. Apply these rules:
@@ -357,28 +488,6 @@ async function cleanupText(rawText) {
   }
 }
 
-// Engines without built-in long-form support (Cohere) get manual chunking:
-// ~28s windows with 1s overlap, transcribed sequentially and joined.
-async function transcribeChunked(p, audio, options) {
-  const CHUNK = 16000 * 28;
-  const STEP = CHUNK - 16000;
-  const parts = [];
-  const total = Math.ceil((audio.length - CHUNK) / STEP) + 1;
-  let n = 0;
-  for (let s = 0; s < audio.length; s += STEP) {
-    n++;
-    if (total > 1) {
-      self.postMessage({ type: 'info', text: `Transcribing… part ${n}/${total}` });
-    }
-    const piece = audio.slice(s, s + CHUNK);
-    const out = await enqueue(() => p(piece, options));
-    const t = (out.text || '').trim();
-    if (t) parts.push(t);
-    if (s + CHUNK >= audio.length) break;
-  }
-  return parts.join(' ');
-}
-
 // ---------------------------------------------------------------------------
 // Message handling
 // ---------------------------------------------------------------------------
@@ -391,10 +500,10 @@ self.onmessage = async (e) => {
         await getGemma();
         return;
       }
-      const p = await getPipeline(m.config);
+      const got = await getPipeline(m.config);
       // Warm up once per model while the user is still speaking: the first
       // inference pays shader compilation / session warm-up costs.
-      const key = `${currentModelId}:${currentDevice}`;
+      const key = `${got.modelId}:${got.device}`;
       if (!warmed.has(key)) {
         warmed.add(key);
         self.postMessage({
@@ -402,12 +511,12 @@ self.onmessage = async (e) => {
           text: 'Optimizing model for this device (first run only)…',
         });
         enqueue(() =>
-          p(new Float32Array(16000)).catch(() => {
+          got.p(new Float32Array(16000)).catch(() => {
             warmed.delete(key);
           })
         );
       }
-      if (m.config.cleanup === 'on' || m.config.model === 'gemma') {
+      if (m.config.cleanup === 'on') {
         getGemma(); // kick off the (large, one-time) load in parallel
       }
     } else if (m.type === 'preload-cleaner') {
@@ -446,9 +555,11 @@ self.onmessage = async (e) => {
         model: CLEANER_MODEL,
       });
     } else if (m.type === 'transcribe') {
-      const p = await getPipeline(m.config);
-      const isWhisper = ACCEPTS_LANGUAGE.has(currentModelId);
+      const got = await getPipeline(m.config);
+      let { modelId, device } = got;
+      const isWhisper = ACCEPTS_LANGUAGE.has(modelId);
       const audioSec = m.audio.length / 16000;
+
       const options = {};
       if (isWhisper) {
         options.task = 'transcribe';
@@ -460,7 +571,7 @@ self.onmessage = async (e) => {
           options.chunk_length_s = 30;
           options.stride_length_s = 5;
         }
-      } else if (currentModelId === MODELS.cohere) {
+      } else if (modelId === MODELS.cohere) {
         // Seq2seq generation otherwise defaults to a ~20-token budget,
         // which truncates dictation to a single sentence. (Parakeet is CTC —
         // no generation options apply.)
@@ -480,75 +591,44 @@ self.onmessage = async (e) => {
         }
       }
 
-      // Measure pure inference time, excluding time spent queued behind the
-      // one-time warm-up run.
-      let t0 = performance.now();
       let text = '';
+      let ms = 0;
       let inferErr = null;
       try {
-        if (!isWhisper && audioSec > 30) {
-          text = await transcribeChunked(p, m.audio, options);
-        } else {
-          const output = await enqueue(() => {
-            t0 = performance.now();
-            return p(m.audio, options);
-          });
-          text = (output.text || '').trim();
-        }
+        ({ text, ms } = await runInference(got.p, m.audio, options, isWhisper));
       } catch (err) {
         inferErr = err;
       }
-      let ms = Math.round(performance.now() - t0);
 
-      // Parakeet fp16 can load on WebGPU yet still produce empty output or
-      // inference errors on some GPUs. The q8 WASM path is verified good —
-      // switch to it (sticky for the session) and retry the same audio.
-      if (
-        (inferErr || !text) &&
-        audioSec >= 1 &&
-        currentModelId === MODELS.parakeet &&
-        currentDevice === 'webgpu'
-      ) {
-        console.warn('[Kalam] Parakeet WebGPU inference failed, retrying on WASM:', inferErr);
-        self.postMessage({ type: 'info', text: 'Parakeet struggled on GPU — switching to CPU…' });
-        parakeetForceWasm = true;
-        asr = null;
-        currentKey = null;
-        const p2 = await getPipeline(m.config);
-        const retry = await enqueue(() => {
-          t0 = performance.now();
-          return p2(m.audio, options);
-        });
-        text = (retry.text || '').trim();
-        ms = Math.round(performance.now() - t0);
-        inferErr = null;
-      } else if (inferErr) {
-        throw inferErr;
+      if (inferErr || !text) {
+        if (modelId === MODELS.parakeet && device === 'webgpu') {
+          const s = await handleParakeetGpuMiss(m, options, {
+            text,
+            ms,
+            modelId,
+            device,
+            inferErr,
+            audioSec,
+          });
+          if (s.inferErr) throw s.inferErr;
+          ({ text, ms, modelId, device } = s);
+        } else if (
+          !inferErr &&
+          modelId === MODELS.cohere &&
+          audioSec >= 1 &&
+          succeeded.has(`${modelId}|${device}`)
+        ) {
+          // Cohere's decoder can go stale after a generation: real audio
+          // starts returning empty from the second call on. Rebuild once.
+          self.postMessage({ type: 'info', text: 'Engine stalled — reloading model…' });
+          const r = await rebuildAndRetry(m.config, m.audio, options, isWhisper);
+          ({ text, ms, modelId, device } = r);
+        } else if (inferErr) {
+          throw inferErr;
+        }
       }
 
-      // Cohere's decoder can go stale after a generation: real audio starts
-      // returning empty from the second call on. If an engine that already
-      // worked suddenly returns nothing for >=1s of audio, rebuild the
-      // pipeline once and retry.
-      if (
-        !text &&
-        audioSec >= 1 &&
-        currentModelId === MODELS.cohere &&
-        succeeded.has(currentModelId)
-      ) {
-        self.postMessage({ type: 'info', text: 'Engine stalled — reloading model…' });
-        asr = null;
-        currentKey = null;
-        warmed.delete(`${currentModelId}:${currentDevice}`);
-        const p2 = await getPipeline(m.config);
-        const retry = await enqueue(() => {
-          t0 = performance.now();
-          return p2(m.audio, options);
-        });
-        text = (retry.text || '').trim();
-        ms = Math.round(performance.now() - t0);
-      }
-      if (text) succeeded.add(currentModelId);
+      if (text) succeeded.add(`${modelId}|${device}`);
 
       if (text && m.config.cleanup === 'on' && !gemmaBroken) {
         self.postMessage({ type: 'info', text: 'Polishing with Gemma 4…' });
@@ -560,8 +640,8 @@ self.onmessage = async (e) => {
         text,
         ms,
         audioSec: Math.round(audioSec * 10) / 10,
-        device: currentDevice,
-        model: currentModelId,
+        device,
+        model: modelId,
       });
     }
   } catch (err) {
