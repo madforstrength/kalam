@@ -9,7 +9,28 @@
 
   let state = 'idle'; // idle | listening | transcribing
   let target = null;
+  let targetDesc = null; // {tag, id, name} — to re-find the field if the page re-renders it
+  let lastEditable = null;
   let holdStartedAt = 0;
+
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password']);
+
+  function isEditable(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT' && TEXT_INPUT_TYPES.has(el.type)) return true;
+    return !!el.isContentEditable;
+  }
+
+  // Slow transcriptions (Gemma polish) give the page time to re-render and
+  // replace the focused node — keep tracking the latest editable element.
+  window.addEventListener(
+    'focusin',
+    (e) => {
+      if (isEditable(e.target)) lastEditable = e.target;
+    },
+    true
+  );
 
   console.debug('[Kalam] content script ready');
 
@@ -55,6 +76,9 @@
       if (e.repeat || state !== 'idle') return;
 
       target = document.activeElement;
+      targetDesc = target
+        ? { tag: target.tagName, id: target.id || null, name: target.name || null }
+        : null;
       state = 'listening';
       holdStartedAt = Date.now();
       showOverlay('listening');
@@ -165,10 +189,30 @@
   // Transcript insertion
   // ---------------------------------------------------------------------------
 
-  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password']);
+  // The page may have re-rendered and replaced the node since keydown; try
+  // to locate its successor by id or name.
+  function refindTarget() {
+    if (!targetDesc) return null;
+    let el = null;
+    if (targetDesc.id) el = document.getElementById(targetDesc.id);
+    if (!el && targetDesc.name) {
+      try {
+        el = document.querySelector(
+          `${targetDesc.tag.toLowerCase()}[name="${CSS.escape(targetDesc.name)}"]`
+        );
+      } catch {}
+    }
+    return isEditable(el) ? el : null;
+  }
 
   function insert(text) {
-    const el = target && target.isConnected ? target : document.activeElement;
+    const el =
+      [
+        target && target.isConnected ? target : null,
+        refindTarget(),
+        lastEditable && lastEditable.isConnected ? lastEditable : null,
+        document.activeElement,
+      ].find(isEditable) || null;
     const finalText = withSmartSpacing(el, text);
 
     if (
