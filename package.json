@@ -1,6 +1,6 @@
 {
   "name": "kalam",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Kalam — private, on-device push-to-talk dictation for Chrome. Hold a key, speak, release. No cloud, no account, no audio ever leaves your computer.",
   "private": true,
   "type": "module",
