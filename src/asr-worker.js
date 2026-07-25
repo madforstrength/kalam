@@ -28,9 +28,17 @@ env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
 
 // A WASM heap overrun or lost GPU device corrupts the runtime beyond repair
 // inside this worker — tell the offscreen document so it can respawn us.
+// Signatures of a lost/reclaimed WebGPU device or corrupted WASM heap —
+// the session (or whole worker) is a zombie and must be rebuilt.
+function isDeviceLossError(err) {
+  return /memory access out of bounds|device.*lost|getBindGroupLayout|no longer exists|Instance reference|Failed to create a WebGPU/i.test(
+    String(err?.message || err || '')
+  );
+}
+
 self.addEventListener('unhandledrejection', (ev) => {
   const reason = String(ev.reason?.message || ev.reason || 'unknown error');
-  if (/memory access out of bounds|device.*lost|getBindGroupLayout/i.test(reason)) {
+  if (isDeviceLossError(reason)) {
     self.postMessage({ type: 'fatal', error: reason });
   } else {
     self.postMessage({ type: 'error', error: reason });
@@ -657,6 +665,22 @@ self.onmessage = async (e) => {
         ({ text, ms } = await runInference(got.p, m.audio, options, isWhisper));
       } catch (err) {
         inferErr = err;
+      }
+
+      // A reclaimed GPU device (sleep/resume, driver reset, memory pressure)
+      // leaves a zombie session that fails every call. Rebuild once from the
+      // model cache and retry the same audio; if even that fails, the worker
+      // itself is corrupt — escalate to a respawn.
+      if (inferErr && device === 'webgpu' && isDeviceLossError(inferErr)) {
+        self.postMessage({ type: 'info', text: 'GPU session was lost — rebuilding…' });
+        try {
+          const r = await rebuildAndRetry(m.config, m.audio, options, isWhisper);
+          ({ text, ms, modelId, device } = r);
+          inferErr = null;
+        } catch (err2) {
+          self.postMessage({ type: 'fatal', error: String(err2?.message || err2) });
+          return;
+        }
       }
 
       if (inferErr || !text) {
