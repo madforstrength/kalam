@@ -80,12 +80,19 @@ async function forwardTo(caller, msg) {
 async function toOffscreen(msg, attempt = 0) {
   try {
     const resp = await chrome.runtime.sendMessage(msg);
-    if (resp && resp.ok) return;
-  } catch {}
+    if (resp && resp.ok) {
+      if (attempt > 0) dbg(`${msg.type} acked after ${attempt} retries`);
+      return;
+    }
+    if (attempt === 0) dbg(`${msg.type} no ack (resp=${JSON.stringify(resp)})`);
+  } catch (err) {
+    if (attempt === 0) dbg(`${msg.type} send error: ${err?.message || err}`);
+  }
   if (attempt < 10) {
     await new Promise((r) => setTimeout(r, 150));
     return toOffscreen(msg, attempt + 1);
   }
+  dbg(`${msg.type} NEVER ACKED`);
   console.warn('[Kalam] offscreen never acked', msg.type);
 }
 
@@ -95,8 +102,22 @@ async function toOffscreen(msg, attempt = 0) {
 // is silently lost.
 let dictationChain = Promise.resolve();
 function chainDictationOp(fn) {
-  dictationChain = dictationChain.then(fn, fn);
+  dictationChain = dictationChain.then(fn, (err) => {
+    dbg(`chain op failed: ${err?.message || err}`);
+  });
   return dictationChain;
+}
+
+// Lightweight persistent trace for diagnosing message-flow issues; read it
+// via chrome.storage.session.get('debugLog').
+async function dbg(note) {
+  try {
+    // storage.local (not session): the trace must survive browser restarts
+    // so failed sessions can be post-mortemed.
+    const { debugLog = [] } = await chrome.storage.local.get('debugLog');
+    debugLog.push(`${new Date().toISOString().slice(11, 23)} ${note}`);
+    await chrome.storage.local.set({ debugLog: debugLog.slice(-50) });
+  } catch {}
 }
 
 // --- Overlay bridge token ----------------------------------------------------
@@ -162,10 +183,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg.type) {
       // --- from content script ---
+      case 'kalam:debug':
+        dbg(`[off] ${msg.note}`);
+        break;
       case 'kalam:start': {
+        dbg(`start ${msg.id}`);
         await rememberCaller(sender, msg.id);
         chainDictationOp(async () => {
           await ensureOffscreen();
+          dbg('offscreen ensured');
           await toOffscreen({
             type: 'kalam:offscreen-start',
             config: await getEffectiveConfig(),

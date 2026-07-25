@@ -2,3 +2,8 @@ node_modules/
 dist/
 *.log
 kalam-extension.zip
+
+# demo recording rig artifacts — never commit browser profiles or media
+tools/demo/.profile/
+tools/demo/*.wav
+tools/demo/*.webm

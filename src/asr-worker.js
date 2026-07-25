@@ -102,8 +102,13 @@ let parakeetGpuFailures = 0;
 
 async function detectHardware() {
   try {
+    // requestAdapter can HANG (not reject) in some environments — a frozen
+    // probe must degrade to WASM, never block the whole pipeline.
     const adapter = self.navigator?.gpu
-      ? await self.navigator.gpu.requestAdapter()
+      ? await Promise.race([
+          self.navigator.gpu.requestAdapter(),
+          new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+        ])
       : null;
     if (adapter) {
       return { device: 'webgpu', f16: adapter.features.has('shader-f16') };
@@ -557,6 +562,8 @@ async function cleanupText(rawText) {
 // ---------------------------------------------------------------------------
 // Message handling
 // ---------------------------------------------------------------------------
+
+self.postMessage({ type: 'boot' }); // proves module evaluation completed
 
 self.onmessage = async (e) => {
   const m = e.data;

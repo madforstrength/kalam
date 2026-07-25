@@ -6,14 +6,32 @@
 // corruption (WASM heap overrun, lost GPU device) — models reload from
 // cache on the next dictation.
 let worker = null;
+let workerBooted = false;
 
-function spawnWorker() {
+function spawnWorker(mode = 'module') {
   try {
     worker?.terminate();
   } catch {}
-  worker = new Worker('asr-worker.js', { type: 'module' });
+  workerBooted = false;
+  worker =
+    mode === 'module'
+      ? new Worker('asr-worker.js', { type: 'module' })
+      : new Worker('asr-worker.js');
   worker.onmessage = handleWorkerMessage;
   worker.onerror = (e) => workerCrashed(e.message || 'Worker error');
+  // Some environments never finish evaluating MODULE workers (observed in
+  // automated Chrome/Edge). The bundle is classic-compatible — fall back.
+  setTimeout(() => {
+    if (!workerBooted) {
+      if (mode === 'module') {
+        dbg('module worker never booted — falling back to classic worker');
+        spawnWorker('classic');
+      } else {
+        dbg('classic worker never booted either');
+        send({ type: 'kalam:transcript', error: 'Speech engine failed to start.', id: currentId });
+      }
+    }
+  }, 4000);
 }
 
 function workerCrashed(reason) {
@@ -48,12 +66,20 @@ function send(msg) {
   chrome.runtime.sendMessage(msg).catch(() => {});
 }
 
+function dbg(note) {
+  send({ type: 'kalam:debug', note });
+}
+
 // ---------------------------------------------------------------------------
 // Worker -> extension
 // ---------------------------------------------------------------------------
 
 function handleWorkerMessage(e) {
   const m = e.data;
+  if (m.type === 'boot') workerBooted = true;
+  if (m.type !== 'progress') {
+    dbg(`worker:${m.type}${m.error ? ' ' + String(m.error).slice(0, 100) : ''}`);
+  }
   switch (m.type) {
     case 'fatal':
       workerCrashed(m.error);
@@ -121,6 +147,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 async function start(newConfig, dictId) {
   if (newConfig) config = newConfig;
+  dbg(`off:start ${dictId} model=${config.model}`);
 
   // The stop/cancel for this dictation already arrived (message race) —
   // never start a recording nobody will stop, but DO answer so the page
@@ -169,6 +196,7 @@ async function start(newConfig, dictId) {
 
   stream = s;
   micLabel = stream.getAudioTracks()[0]?.label || 'unknown microphone';
+  dbg(`off:mic ok (${micLabel})`);
   cancelled = false;
   const parts = [];
   const rec = new MediaRecorder(stream);
@@ -195,6 +223,7 @@ async function start(newConfig, dictId) {
 }
 
 function stop(asCancel, dictId) {
+  dbg(`off:stop ${dictId} cur=${currentId} rec=${recorder ? recorder.state : 'none'}`);
   // Stop for a dictation whose start hasn't been processed yet: remember it
   // so the late start is discarded instead of recording unattended.
   if (dictId && dictId !== currentId) {
@@ -221,6 +250,7 @@ function releaseMic() {
 }
 
 async function handleStop(myId, rec, parts, dictId) {
+  dbg(`off:handleStop parts=${parts.length} stale=${myId !== recSeq} cancelled=${cancelled}`);
   if (myId !== recSeq) return; // stale recorder — a newer dictation owns the mic
   // Release the mic immediately so Chrome's recording indicator disappears
   // the moment the user lets go of the key.
@@ -262,6 +292,7 @@ async function handleStop(myId, rec, parts, dictId) {
       return;
     }
 
+    dbg(`off:transcribe posted samples=${audio.length} peak=${peak.toFixed(3)}`);
     worker.postMessage({ type: 'transcribe', audio, config, id: dictId }, [audio.buffer]);
   } catch (err) {
     send({ type: 'kalam:transcript', error: `Audio decode failed: ${err.message}`, id: dictId });

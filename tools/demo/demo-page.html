@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Kalam demo</title>
+  <style>
+    :root {
+      --paper: #fbfaf7; --ink: #1c2a3f; --muted: #6a7389;
+      --saffron: #d9922b; --line: #e2dfd4; --card: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font: 18px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+      min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 24px; padding: 40px;
+    }
+    .wordmark { display: flex; align-items: baseline; gap: 10px; }
+    .wordmark h1 { font-size: 30px; font-weight: 750; letter-spacing: -0.02em; margin: 0; }
+    .arabic { color: var(--saffron); font-size: 24px; font-weight: 600; }
+    .tagline { color: var(--muted); font-size: 16px; margin: 0; }
+    .card {
+      width: min(720px, 92vw); background: var(--card);
+      border: 1px solid var(--line); border-radius: 16px;
+      box-shadow: 0 10px 40px rgba(28, 42, 63, 0.08); padding: 24px;
+    }
+    textarea {
+      width: 100%; min-height: 180px; border: none; outline: none; resize: none;
+      font: 22px/1.6 system-ui, sans-serif; color: var(--ink); background: transparent;
+    }
+    .hint {
+      display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px;
+    }
+    kbd {
+      font: 600 13px/1 system-ui; background: #f2f2f7; border: 1px solid #d1d1d6;
+      border-bottom-width: 2px; border-radius: 5px; padding: 4px 8px; color: var(--ink);
+    }
+    #net {
+      position: fixed; top: 20px; right: 24px; display: flex; align-items: center;
+      gap: 8px; font-size: 15px; font-weight: 600; padding: 8px 14px;
+      border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+    }
+    #net .dot { width: 10px; height: 10px; border-radius: 50%; background: #30a14e; }
+    #net.off .dot { background: #d64545; }
+    #net.off { border-color: #d64545; color: #d64545; }
+    #caption {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+      max-width: 80vw; text-align: center; font-size: 20px; font-weight: 650;
+      color: var(--ink); background: var(--card); border: 1px solid var(--line);
+      border-radius: 12px; padding: 10px 18px; box-shadow: 0 6px 24px rgba(28,42,63,.10);
+    }
+    #caption:empty { display: none; }
+  </style>
+</head>
+<body>
+  <div id="net"><span class="dot"></span><span id="net-label">Online</span></div>
+  <div class="wordmark">
+    <h1>Kalam</h1><span class="arabic" dir="rtl" lang="ar">كلام</span>
+  </div>
+  <p class="tagline">Private, on-device dictation for Chrome — free &amp; open source</p>
+  <div class="card">
+    <textarea id="pad" placeholder="Click here, hold Ctrl+Space, and speak…"></textarea>
+    <div class="hint">Hold <kbd>Ctrl</kbd> + <kbd>Space</kbd> · speak · release</div>
+  </div>
+  <div id="caption"></div>
+  <script>
+    // The recorder script drives these:
+    window.setCaption = (t) => { document.getElementById('caption').textContent = t || ''; };
+    function renderNet() {
+      const el = document.getElementById('net');
+      const online = navigator.onLine;
+      el.classList.toggle('off', !online);
+      document.getElementById('net-label').textContent = online ? 'Online' : 'Offline — no internet';
+    }
+    window.addEventListener('online', renderNet);
+    window.addEventListener('offline', renderNet);
+    renderNet();
+  </script>
+</body>
+</html>
