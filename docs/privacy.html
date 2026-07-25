@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kalam — Privacy Policy</title>
+  <style>
+    :root {
+      --paper: #fbfaf7; --ink: #1c2a3f; --muted: #6a7389;
+      --saffron: #d9922b; --line: #e2dfd4; --card: #f1efe8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #131a28; --ink: #eceae3; --muted: #98a1b6;
+        --saffron: #e8a83e; --line: #2c374c; --card: #1c2536;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font: 16px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 680px; margin: 0 auto; padding: 48px 24px 64px; }
+    h1 { font-size: 28px; font-weight: 750; letter-spacing: -0.02em; margin: 0; }
+    .arabic { color: var(--saffron); font-weight: 600; margin-inline-start: 8px; }
+    .updated { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+    .tldr {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 18px 20px; margin: 28px 0; font-size: 17px; font-weight: 600;
+    }
+    h2 { font-size: 19px; margin: 36px 0 8px; }
+    p, li { color: var(--ink); }
+    ul { padding-left: 22px; }
+    a { color: var(--saffron); }
+    .wave { display: flex; gap: 3px; align-items: center; height: 16px; margin-top: 12px; }
+    .wave span { width: 3px; border-radius: 2px; background: var(--saffron); }
+    footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
+      color: var(--muted); font-size: 14px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Kalam<span class="arabic" dir="rtl" lang="ar">كلام</span></h1>
+  <p class="updated">Privacy Policy · Effective July 25, 2026</p>
+  <div class="wave" aria-hidden="true">
+    <span style="height:5px"></span><span style="height:10px"></span>
+    <span style="height:15px"></span><span style="height:8px"></span>
+    <span style="height:5px"></span>
+  </div>
+
+  <div class="tldr">
+    Kalam collects nothing. Your voice is transcribed on your own computer,
+    and neither audio, transcripts, nor any usage data ever leave it.
+  </div>
+
+  <h2>What Kalam does with your voice</h2>
+  <p>
+    When you hold the dictation key, Kalam records from your microphone and
+    transcribes the audio using speech-recognition models that run locally in
+    your browser (via WebGPU or CPU). The finished text is inserted into the
+    page you are typing in. The audio is processed in memory and discarded;
+    it is never written to disk, never uploaded, and never shared with the
+    websites you use Kalam on.
+  </p>
+
+  <h2>What we collect</h2>
+  <p>
+    Nothing. Kalam has no servers, no accounts, no analytics, no telemetry,
+    no crash reporting, and no advertising identifiers. We cannot see your
+    audio, your transcripts, your settings, or even how often you use the
+    extension.
+  </p>
+
+  <h2>The only network traffic</h2>
+  <p>
+    The first time you use a speech model, Kalam downloads its files from
+    <a href="https://huggingface.co">huggingface.co</a> (Hugging Face), the
+    public repository that hosts them, and caches them in your browser. This
+    is an ordinary web download: Hugging Face sees the request the way any
+    website sees a visit (e.g. your IP address), governed by the
+    <a href="https://huggingface.co/privacy">Hugging Face privacy policy</a>.
+    No audio, text, or personal data is ever included. After models are
+    downloaded, Kalam performs no network requests at all — dictation works
+    with your internet disconnected.
+  </p>
+
+  <h2>What stays on your device</h2>
+  <ul>
+    <li><strong>Speech models</strong> — cached in your browser's storage; delete them any time from the popup's Models tab.</li>
+    <li><strong>Settings</strong> — your engine, language, and hotkey choices, stored in Chrome's local extension storage.</li>
+    <li><strong>Performance stats</strong> — the duration of your last transcription, shown in the popup.</li>
+  </ul>
+  <p>Removing the extension removes all of it.</p>
+
+  <h2>Why Kalam asks for its permissions</h2>
+  <ul>
+    <li><strong>Microphone</strong> — captured only while you hold the dictation key, in an extension-private page; released the instant you let go (Chrome's recording indicator reflects this).</li>
+    <li><strong>Access to websites</strong> — needed to detect the hotkey and insert your transcript into the page you're typing in. Kalam does not read, collect, or transmit page content.</li>
+    <li><strong>Unlimited storage</strong> — speech models are large (80 MB–3 GB) and are cached locally so they download only once.</li>
+  </ul>
+
+  <h2>Verify it yourself</h2>
+  <p>
+    Kalam is open source (MIT). The code that makes these promises is public
+    at <a href="https://github.com/madforstrength/kalam">github.com/madforstrength/kalam</a>.
+    You can also verify behavior directly: open your browser's network panel
+    while dictating (no requests), or disconnect from the internet entirely
+    (dictation keeps working).
+  </p>
+
+  <h2>Children</h2>
+  <p>Kalam collects no data from anyone, including children.</p>
+
+  <h2>Changes</h2>
+  <p>
+    If this policy ever changes, the new version will be published at this
+    address with an updated effective date, and the change will be visible in
+    the repository's public history.
+  </p>
+
+  <h2>Contact</h2>
+  <p>
+    Questions or concerns: open an issue at
+    <a href="https://github.com/madforstrength/kalam/issues">github.com/madforstrength/kalam/issues</a>.
+  </p>
+
+  <footer>
+    Kalam — private, on-device dictation. Everything runs on your computer.
+  </footer>
+</main>
+</body>
+</html>
