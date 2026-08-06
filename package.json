@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
-    "package": "node build.mjs && powershell -NoProfile -Command \"Compress-Archive -Path dist/* -DestinationPath kalam-extension.zip -Force\"",
+    "package": "node build.mjs --package",
     "test:gemma": "node test/gemma-processor.mjs",
     "test:parakeet": "node test/parakeet-repro.mjs"
   },
