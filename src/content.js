@@ -30,7 +30,7 @@
     );
   } catch {}
 
-  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password']);
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 
   function isEditable(el) {
     if (!el || el === document.body || el === document.documentElement) return false;
